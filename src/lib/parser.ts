@@ -1,9 +1,6 @@
 import type { ScriptLine } from '../types'
 import { uid } from './uid'
 
-/** Longest a dialogue chunk gets before we look for a sentence break. */
-const MAX_CHUNK = 150
-
 const SCENE_HEADING = /^(INT|EXT|INT\.\/EXT|I\/E)[.\s]/i
 const TRANSITION = /^(CUT TO|FADE (IN|OUT|TO)|DISSOLVE TO|SMASH CUT|MATCH CUT)\b/i
 /** (CONT'D), (V.O.), (O.S.) and friends trailing a character cue. */
@@ -59,56 +56,6 @@ export function normalizeName(name: string): string {
   return cleaned.toUpperCase()
 }
 
-/**
- * Break a long speech into lyric-sized chunks, preferring sentence boundaries
- * and falling back to clause breaks so nothing runs off the screen.
- */
-export function chunkSpeech(text: string): string[] {
-  const clean = text.replace(/\s+/g, ' ').trim()
-  if (!clean) return []
-  if (clean.length <= MAX_CHUNK) return [clean]
-
-  const sentences = clean.match(/[^.!?…]+(?:[.!?…]+["')\]]*|$)/g) ?? [clean]
-  const chunks: string[] = []
-  let current = ''
-
-  const push = () => {
-    const trimmed = current.trim()
-    if (trimmed) chunks.push(trimmed)
-    current = ''
-  }
-
-  for (const sentence of sentences) {
-    const s = sentence.trim()
-    if (!s) continue
-    if (s.length > MAX_CHUNK) {
-      push()
-      chunks.push(...splitOnClauses(s))
-      continue
-    }
-    if (current && current.length + s.length + 1 > MAX_CHUNK) push()
-    current = current ? `${current} ${s}` : s
-  }
-  push()
-  return chunks
-}
-
-/** Last resort for a single sentence longer than a chunk: split at commas. */
-function splitOnClauses(sentence: string): string[] {
-  const parts = sentence.split(/(?<=[,;—–])\s+/)
-  const out: string[] = []
-  let current = ''
-  for (const part of parts) {
-    if (current && current.length + part.length + 1 > MAX_CHUNK) {
-      out.push(current.trim())
-      current = ''
-    }
-    current = current ? `${current} ${part}` : part
-  }
-  if (current.trim()) out.push(current.trim())
-  return out
-}
-
 export interface ParseResult {
   lines: ScriptLine[]
   characters: string[]
@@ -147,10 +94,10 @@ export function parseScript(input: string): ParseResult {
   const flush = (demote = true) => {
     if (currentSpeaker && buffer.length > 0) {
       noteCharacter(currentSpeaker)
-      const speech = buffer.join(' ')
-      for (const chunk of chunkSpeech(speech)) {
-        lines.push({ id: uid('ln'), kind: 'dialogue', character: currentSpeaker, text: chunk })
-      }
+      // A whole speech stays one line. Splitting it would turn a single cue
+      // into several taps, which is wrong for both reading and rehearsing.
+      const speech = buffer.join(' ').replace(/\s+/g, ' ').trim()
+      lines.push({ id: uid('ln'), kind: 'dialogue', character: currentSpeaker, text: speech })
       pendingCue = null
     } else if (demote && pendingCue) {
       addDirection(pendingCue)

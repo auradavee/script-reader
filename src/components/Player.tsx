@@ -25,6 +25,18 @@ interface Props {
   onBack: () => void
 }
 
+/**
+ * A whole speech is one line now, so a monologue has to shrink to stay on
+ * screen. The active line keeps one step on its neighbours either way.
+ */
+function dialogueSize(text: string, active: boolean): string {
+  const n = text.length
+  if (n > 520) return active ? 'text-lg' : 'text-base'
+  if (n > 300) return active ? 'text-xl' : 'text-lg'
+  if (n > 160) return active ? 'text-2xl' : 'text-xl'
+  return active ? 'text-3xl' : 'text-2xl'
+}
+
 export default function Player({ scriptId, onBack }: Props) {
   const [script, setScript] = useState<Script | null>(null)
   const [index, setIndex] = useState(0)
@@ -167,9 +179,13 @@ export default function Player({ scriptId, onBack }: Props) {
     goTo,
   ])
 
-  // Keep the live line centred.
+  // Keep the live line centred — unless the speech is taller than the screen,
+  // where centring would push its opening words off the top.
   useEffect(() => {
-    lineRefs.current[index]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    const el = lineRefs.current[index]
+    if (!el) return
+    const tall = el.offsetHeight > window.innerHeight * 0.45
+    el.scrollIntoView({ behavior: 'smooth', block: tall ? 'start' : 'center' })
   }, [index])
 
   const updateSettings = (patch: Partial<AppSettings>) => {
@@ -305,9 +321,9 @@ export default function Player({ scriptId, onBack }: Props) {
                   className={`${
                     line.kind === 'direction'
                       ? 'text-base italic text-(--color-dim)'
-                      : active
-                        ? 'text-3xl leading-snug font-semibold'
-                        : 'text-2xl leading-snug'
+                      : `${dialogueSize(line.text, active)} leading-snug ${
+                          active ? 'font-semibold' : ''
+                        }`
                   } ${mine ? 'border-l-4 border-(--color-mine) pl-3' : ''}`}
                 >
                   {line.text}
