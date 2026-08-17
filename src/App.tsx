@@ -1,0 +1,46 @@
+import { useState } from 'react'
+import Library from './components/Library'
+import Import from './components/Import'
+import Player from './components/Player'
+
+type View =
+  | { name: 'library' }
+  | { name: 'import' }
+  | { name: 'player'; scriptId: string }
+
+export default function App() {
+  const [view, setView] = useState<View>({ name: 'library' })
+  const [refreshKey, setRefreshKey] = useState(0)
+
+  return (
+    <main className="h-full bg-(--color-ink) text-(--color-them)">
+      {view.name === 'library' && (
+        <Library
+          refreshKey={refreshKey}
+          onAdd={() => setView({ name: 'import' })}
+          onOpen={(scriptId) => setView({ name: 'player', scriptId })}
+        />
+      )}
+
+      {view.name === 'import' && (
+        <Import
+          onCancel={() => setView({ name: 'library' })}
+          onSaved={(scriptId) => {
+            setRefreshKey((k) => k + 1)
+            setView({ name: 'player', scriptId })
+          }}
+        />
+      )}
+
+      {view.name === 'player' && (
+        <Player
+          scriptId={view.scriptId}
+          onBack={() => {
+            setRefreshKey((k) => k + 1)
+            setView({ name: 'library' })
+          }}
+        />
+      )}
+    </main>
+  )
+}
