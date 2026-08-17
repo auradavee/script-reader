@@ -15,6 +15,9 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      // Registration is done in src/lib/updater.ts so the app can reload itself
+      // when a new build lands; the injected default only installs it.
+      injectRegister: null,
       includeAssets: ['apple-touch-icon.png', 'favicon.svg'],
       manifest: {
         name: 'Cue — script rehearsal',
