@@ -2,11 +2,13 @@ import { useState } from 'react'
 import Library from './components/Library'
 import Import from './components/Import'
 import Player from './components/Player'
+import Prompter from './components/Prompter'
 
 type View =
   | { name: 'library' }
   | { name: 'import' }
   | { name: 'player'; scriptId: string }
+  | { name: 'prompter' }
 
 export default function App() {
   const [view, setView] = useState<View>({ name: 'library' })
@@ -18,6 +20,7 @@ export default function App() {
         <Library
           refreshKey={refreshKey}
           onAdd={() => setView({ name: 'import' })}
+          onPrompter={() => setView({ name: 'prompter' })}
           onOpen={(scriptId) => setView({ name: 'player', scriptId })}
         />
       )}
@@ -31,6 +34,8 @@ export default function App() {
           }}
         />
       )}
+
+      {view.name === 'prompter' && <Prompter onBack={() => setView({ name: 'library' })} />}
 
       {view.name === 'player' && (
         <Player

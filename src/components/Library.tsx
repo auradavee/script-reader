@@ -5,11 +5,13 @@ import { deleteScript, listScripts } from '../lib/storage'
 interface Props {
   onOpen: (id: string) => void
   onAdd: () => void
+  /** Opens the teleprompter for Alchemia Studio scripts. */
+  onPrompter: () => void
   /** Bumped by the parent to force a reload after an import. */
   refreshKey: number
 }
 
-export default function Library({ onOpen, onAdd, refreshKey }: Props) {
+export default function Library({ onOpen, onAdd, onPrompter, refreshKey }: Props) {
   const [scripts, setScripts] = useState<Script[] | null>(null)
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
 
@@ -32,6 +34,13 @@ export default function Library({ onOpen, onAdd, refreshKey }: Props) {
   return (
     <div className="flex h-full flex-col">
       <header className="safe-top px-5 pt-6 pb-4">
+        <button
+          type="button"
+          onClick={onPrompter}
+          className="mb-4 w-full rounded-2xl bg-(--color-mine) px-4 py-3 text-left font-semibold text-black"
+        >
+          Teleprompter · film your Alchemia scripts →
+        </button>
         <h1 className="text-3xl font-bold tracking-tight">Scripts</h1>
         <p className="mt-1 text-sm text-(--color-dim)">
           {scripts === null
