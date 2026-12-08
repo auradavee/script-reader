@@ -1,5 +1,5 @@
 /**
- * Teleprompter helpers: the script feed from Aura's transcribe service, beat
+ * Teleprompter helpers: the queue Alchemia Studio hands over in the link, beat
  * splitting, edit-mark parsing, and matching what she says to where she is.
  */
 
@@ -25,8 +25,6 @@ export interface Beat {
 }
 
 export interface PrompterSettings {
-  serverUrl: string
-  secret: string
   fontSize: number
   /** Pixels per second when scrolling on its own. */
   speed: number
@@ -37,8 +35,6 @@ export interface PrompterSettings {
 
 const KEY = 'cue.prompter.v1'
 export const DEFAULT_PROMPTER: PrompterSettings = {
-  serverUrl: 'https://transcribe-hoqe.onrender.com',
-  secret: '',
   fontSize: 34,
   speed: 38,
   mirror: false,
@@ -63,14 +59,35 @@ export function savePrompterSettings(s: PrompterSettings): void {
   }
 }
 
-export async function fetchScripts(s: PrompterSettings): Promise<PrompterScript[]> {
-  const res = await fetch(s.serverUrl.replace(/\/$/, '') + '/scripts', {
-    headers: { Authorization: `Bearer ${s.secret}` },
-  })
-  if (res.status === 401) throw new Error('The password was not accepted. Check it in settings.')
-  if (!res.ok) throw new Error(`The script server answered ${res.status}. It may be waking up; try again in 30 seconds.`)
-  const data = (await res.json()) as { scripts?: PrompterScript[] }
-  return data.scripts ?? []
+const QUEUE_KEY = 'cue.queue.v1'
+
+/**
+ * Alchemia Studio's "Film in Cue" button opens Cue with the approved scripts in
+ * the link (#queue=<base64 JSON>). The last queue is kept so Cue reopens with it.
+ */
+export function loadQueue(hash = location.hash): PrompterScript[] {
+  const m = /[#&]queue=([^&]+)/.exec(hash)
+  if (m) {
+    try {
+      const bin = atob(decodeURIComponent(m[1]).replace(/-/g, '+').replace(/_/g, '/'))
+      const json = new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)))
+      const list = (JSON.parse(json) as PrompterScript[]).filter((s) => s && typeof s.script === 'string')
+      try {
+        localStorage.setItem(QUEUE_KEY, JSON.stringify(list))
+      } catch {
+        // Private mode: the queue just won't be remembered.
+      }
+      history.replaceState(null, '', location.pathname + location.search)
+      return list
+    } catch {
+      // A broken link falls through to the last saved queue.
+    }
+  }
+  try {
+    return JSON.parse(localStorage.getItem(QUEUE_KEY) ?? '[]') as PrompterScript[]
+  } catch {
+    return []
+  }
 }
 
 const MARK_RE = /\[\s*(broll|b-roll|punch|pop|silence|sfx|music)\s*(?::\s*([^\]]+))?\]/gi

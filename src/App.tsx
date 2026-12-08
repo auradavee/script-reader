@@ -11,7 +11,8 @@ type View =
   | { name: 'prompter' }
 
 export default function App() {
-  const [view, setView] = useState<View>({ name: 'library' })
+  // Alchemia Studio's "Film in Cue" link carries a queue: open straight on the teleprompter.
+  const [view, setView] = useState<View>(() => (location.hash.includes('queue=') ? { name: 'prompter' } : { name: 'library' }))
   const [refreshKey, setRefreshKey] = useState(0)
 
   return (

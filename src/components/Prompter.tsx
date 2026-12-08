@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  fetchScripts,
   loadPrompterSettings,
+  loadQueue,
   markLabel,
   matchPosition,
   parseScript,
@@ -10,6 +10,7 @@ import {
   type PrompterScript,
   type PrompterSettings,
 } from '../lib/prompter'
+import { renderFloat } from '../lib/float'
 import { useWakeLock } from '../lib/useWakeLock'
 
 interface Props {
@@ -21,10 +22,8 @@ interface Props {
 /* ------------------------------------------------------------------------ */
 export default function Prompter({ onBack }: Props) {
   const [settings, setSettings] = useState<PrompterSettings>(loadPrompterSettings)
-  const [scripts, setScripts] = useState<PrompterScript[] | null>(null)
-  const [error, setError] = useState('')
+  const [scripts, setScripts] = useState<PrompterScript[] | null>(loadQueue)
   const [open, setOpen] = useState<number | null>(null)
-  const [showSettings, setShowSettings] = useState(!loadPrompterSettings().secret)
   const [pasted, setPasted] = useState('')
 
   const update = (patch: Partial<PrompterSettings>) => {
@@ -34,23 +33,6 @@ export default function Prompter({ onBack }: Props) {
       return next
     })
   }
-
-  const load = useCallback(async () => {
-    setError('')
-    setScripts(null)
-    try {
-      setScripts(await fetchScripts(settings))
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-      setScripts([])
-    }
-  }, [settings])
-
-  useEffect(() => {
-    if (settings.secret) void load()
-    // load once on open; refresh is manual
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   if (open !== null && scripts) {
     return (
@@ -77,43 +59,14 @@ export default function Prompter({ onBack }: Props) {
             {scripts === null ? 'Loading…' : `${scripts.length} ready to record`}
           </p>
         </div>
-        <div className="flex gap-2">
-          <button type="button" onClick={() => void load()} className="rounded-full border border-(--color-edge) px-3 py-1.5 text-sm">
-            Refresh
-          </button>
-          <button type="button" onClick={() => setShowSettings((v) => !v)} className="rounded-full border border-(--color-edge) px-3 py-1.5 text-sm">
-            Settings
-          </button>
-        </div>
       </header>
 
       <div className="flex-1 overflow-y-auto px-5 pb-8">
-        {showSettings && (
-          <div className="mb-5 space-y-3 rounded-2xl border border-(--color-edge) bg-(--color-panel) p-4 text-sm">
-            <label className="block">
-              <span className="text-(--color-dim)">Password (the same one your “Rip it” Shortcut uses)</span>
-              <input
-                type="password"
-                value={settings.secret}
-                onChange={(e) => update({ secret: e.target.value })}
-                className="mt-1 w-full rounded-xl border border-(--color-edge) bg-(--color-ink) px-3 py-2"
-              />
-            </label>
-            <label className="block">
-              <span className="text-(--color-dim)">Script server</span>
-              <input
-                value={settings.serverUrl}
-                onChange={(e) => update({ serverUrl: e.target.value })}
-                className="mt-1 w-full rounded-xl border border-(--color-edge) bg-(--color-ink) px-3 py-2"
-              />
-            </label>
-            <button type="button" onClick={() => { setShowSettings(false); void load() }} className="rounded-full bg-(--color-mine) px-4 py-2 font-semibold text-black">
-              Save and load scripts
-            </button>
-          </div>
+        {scripts?.length === 0 && (
+          <p className="mb-4 rounded-xl border border-(--color-edge) bg-(--color-panel) p-3 text-sm text-(--color-dim)">
+            No scripts yet. In Alchemia Studio, tap “Film in Cue” on the production line, or paste a script below.
+          </p>
         )}
-
-        {error && <p className="mb-4 rounded-xl bg-red-950/60 p-3 text-sm text-red-200">{error}</p>}
 
         <ul className="space-y-3">
           {scripts?.map((s, i) => {
@@ -199,8 +152,16 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   const [pos, setPos] = useState(-1) // last word spoken (voice follow)
   const [recording, setRecording] = useState(false)
   const [takes, setTakes] = useState<number[]>([])
-  const [saved, setSaved] = useState<{ url: string; name: string; file: File; notes: File } | null>(null)
+  const [saved, setSaved] = useState<{ url: string; name: string; file: File; notes: File; shared: boolean } | null>(null)
   const [camError, setCamError] = useState('')
+  const [camInfo, setCamInfo] = useState('')
+  const [elapsed, setElapsed] = useState(0)
+  const [ev, setEv] = useState(0) // brightness in stops, -1 (half) to +1 (double)
+  const [zoom, setZoom] = useState<{ value: number; options: number[] } | null>(null)
+  const evRef = useRef(0)
+  const nativeExposure = useRef(false) // camera takes exposure itself (not iPhone Safari today)
+  const viaCanvas = useRef<(() => void) | null>(null) // set while recording through the brightness canvas
+  const drag = useRef<{ y: number; ev: number } | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const video = useRef<HTMLVideoElement>(null)
   const stream = useRef<MediaStream | null>(null)
@@ -213,16 +174,70 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
 
   useWakeLock(true)
 
+  // Float: the script as a scrolling video for Picture-in-Picture over the Camera app
+  const [floatVid, setFloatVid] = useState<{ key: string; url: string } | null>(null)
+  const [floatProgress, setFloatProgress] = useState<number | null>(null)
+  const floatAbort = useRef<AbortController | null>(null)
+  const floatEl = useRef<HTMLVideoElement>(null)
+  const floatKey = `${item.id}|${item.script.length}|${settings.speed}|${settings.fontSize}`
+  const floatReady = floatVid?.key === floatKey
+
+  const makeFloat = async () => {
+    if (!okToDiscard()) return
+    stop()
+    const ac = new AbortController()
+    floatAbort.current = ac
+    setFloatProgress(0)
+    try {
+      const blob = await renderFloat(item.script, settings.speed, settings.fontSize, setFloatProgress, ac.signal)
+      if (floatVid) URL.revokeObjectURL(floatVid.url)
+      setFloatVid({ key: floatKey, url: URL.createObjectURL(blob) })
+    } catch (e) {
+      if (!ac.signal.aborted) setCamError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setFloatProgress(null)
+      floatAbort.current = null
+    }
+  }
+
+  // needs the tap itself (iOS refuses PiP outside a user gesture), so it's a second button
+  const startFloat = () => {
+    const v = floatEl.current as (HTMLVideoElement & { webkitSetPresentationMode?: (m: string) => void }) | null
+    if (!v) return
+    v.currentTime = 0
+    v.pause()
+    if (v.requestPictureInPicture) void v.requestPictureInPicture().catch(() => v.webkitSetPresentationMode?.('picture-in-picture'))
+    else v.webkitSetPresentationMode?.('picture-in-picture')
+  }
+
+  useEffect(() => () => floatAbort.current?.abort(), [])
+
   // camera
   useEffect(() => {
     if (!settings.camera) return
     let cancelled = false
     navigator.mediaDevices
-      ?.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1080 }, height: { ideal: 1920 } }, audio: true })
+      ?.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1080 }, height: { ideal: 1920 }, frameRate: { ideal: 30 } },
+        // phone-call voice processing (echo/noise/gain) makes a voiceover sound thin and pumped
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      })
       .then((s) => {
         if (cancelled) return s.getTracks().forEach((t) => t.stop())
         stream.current = s
         if (video.current) video.current.srcObject = s
+        const track = s.getVideoTracks()[0]
+        const caps = (track?.getCapabilities?.() ?? {}) as { zoom?: { min: number; max: number }; exposureCompensation?: unknown }
+        nativeExposure.current = !!caps.exposureCompensation
+        const z = caps.zoom
+        if (z && z.max > z.min) {
+          // start at the widest the camera allows, like the 0.5 button
+          const options = [...new Set([z.min, 1, 2].filter((v) => v >= z.min && v <= z.max))]
+          setZoom({ value: options[0], options })
+          applyTrack({ zoom: options[0] })
+        }
+        const st = track?.getSettings()
+        if (st?.width) setCamInfo(`${st.width}×${st.height}${st.frameRate ? ` · ${Math.round(st.frameRate)}fps` : ''}`)
       })
       .catch(() => setCamError('Camera or microphone not allowed. Turn it on in Settings > Safari > Camera.'))
     return () => {
@@ -304,7 +319,71 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
     }
   }, [playing, settings.follow, words, update])
 
+  // recording timer
+  useEffect(() => {
+    if (!recording) return
+    const id = window.setInterval(() => setElapsed((performance.now() - recStart.current) / 1000), 250)
+    return () => window.clearInterval(id)
+  }, [recording])
+
+  const applyTrack = (c: Record<string, number>) => {
+    void stream.current?.getVideoTracks()[0]?.applyConstraints({ advanced: [c as MediaTrackConstraintSet] }).catch(() => {})
+  }
+
+  const cycleZoom = () => {
+    if (!zoom) return
+    const value = zoom.options[(zoom.options.indexOf(zoom.value) + 1) % zoom.options.length]
+    setZoom({ ...zoom, value })
+    applyTrack({ zoom: value })
+  }
+
+  const setExposure = (v: number) => {
+    const next = Math.max(-1, Math.min(1, Math.round(v * 10) / 10))
+    evRef.current = next
+    setEv(next)
+    if (nativeExposure.current) applyTrack({ exposureCompensation: next })
+  }
+
+  /** Brightness the camera can't do itself gets baked in: redraw each frame at the chosen gain. */
+  const brightnessStream = (s: MediaStream): MediaStream | null => {
+    const v = video.current
+    const c = document.createElement('canvas')
+    const ctx = c.getContext('2d')
+    if (!v?.videoWidth || !ctx || typeof c.captureStream !== 'function') return null
+    c.width = v.videoWidth
+    c.height = v.videoHeight
+    let raf = 0
+    const draw = () => {
+      const g = 2 ** evRef.current
+      ctx.globalCompositeOperation = 'source-over'
+      ctx.globalAlpha = 1
+      ctx.drawImage(v, 0, 0, c.width, c.height)
+      if (g < 1) {
+        // black at (1-g) over the frame = frame × g
+        ctx.globalAlpha = 1 - g
+        ctx.fillStyle = '#000'
+        ctx.fillRect(0, 0, c.width, c.height)
+      } else if (g > 1) {
+        // the frame added onto itself at (g-1) = frame × g
+        ctx.globalCompositeOperation = 'lighter'
+        ctx.globalAlpha = g - 1
+        ctx.drawImage(v, 0, 0, c.width, c.height)
+      }
+      raf = requestAnimationFrame(draw)
+    }
+    draw()
+    const out = c.captureStream(30)
+    viaCanvas.current = () => {
+      cancelAnimationFrame(raf)
+      out.getTracks().forEach((t) => t.stop())
+    }
+    return new MediaStream([...out.getVideoTracks(), ...s.getAudioTracks()])
+  }
+
+  const okToDiscard = () => !saved || saved.shared || window.confirm('This take isn’t saved yet. Throw it away?')
+
   const start = (withRecording: boolean) => {
+    if (!okToDiscard()) return
     setSaved(null)
     setCountdown(3)
     let n = 3
@@ -320,13 +399,17 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   }
 
   const beginRecording = () => {
-    const s = stream.current
-    if (!s) return
+    const cam = stream.current
+    if (!cam) return
+    const s = (!nativeExposure.current && evRef.current !== 0 && brightnessStream(cam)) || cam
     const type = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t))
-    const rec = new MediaRecorder(s, type ? { mimeType: type } : undefined)
+    // Safari's default bitrate is low; ~16 Mbps is what the iPhone camera uses for 1080p30 H.264
+    const rec = new MediaRecorder(s, { ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 16_000_000, audioBitsPerSecond: 192_000 })
     chunks.current = []
     rec.ondataavailable = (e) => e.data.size && chunks.current.push(e.data)
     rec.onstop = () => {
+      viaCanvas.current?.()
+      viaCanvas.current = null
       const mime = rec.mimeType || 'video/mp4'
       const ext = mime.includes('mp4') ? 'mp4' : 'webm'
       const base = slug(item.title) + (item.mood ? `__${item.mood}` : '')
@@ -336,11 +419,12 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
         `${base}.txt`,
         { type: 'text/plain' },
       )
-      setSaved({ url: URL.createObjectURL(file), name: file.name, file, notes })
+      setSaved({ url: URL.createObjectURL(file), name: file.name, file, notes, shared: false })
     }
     rec.start(1000)
     recorder.current = rec
     recStart.current = performance.now()
+    setElapsed(0)
     takesRef.current = []
     setTakes([])
     setRecording(true)
@@ -359,18 +443,21 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
     setRecording(false)
   }
 
-  const share = async () => {
+  /** With the notes file iOS offers Save to Files (Alchemia → Raw); video alone offers Save Video (Photos). */
+  const share = async (withNotes: boolean) => {
     if (!saved) return
-    const files = [saved.file, saved.notes]
+    const files = withNotes ? [saved.file, saved.notes] : [saved.file]
     const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean }
     if (nav.canShare?.({ files })) {
       try {
         await navigator.share({ files, title: item.title })
-        return
+        setSaved({ ...saved, shared: true })
       } catch {
-        // cancelled
+        // cancelled: still unsaved
       }
+      return
     }
+    setSaved({ ...saved, shared: true })
     for (const f of files) {
       const a = document.createElement('a')
       a.href = URL.createObjectURL(f)
@@ -382,14 +469,19 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   return (
     <div className="fixed inset-0 bg-black">
       {settings.camera && (
-        <video
-          ref={video}
-          autoPlay
-          muted
-          playsInline
-          className="absolute inset-0 h-full w-full object-cover"
-          style={{ transform: 'scaleX(-1)', opacity: 0.45 }}
-        />
+        <>
+          {/* contain, not cover: the preview shows exactly the frame being recorded */}
+          <video
+            ref={video}
+            autoPlay
+            muted
+            playsInline
+            className="absolute inset-0 h-full w-full object-contain"
+            style={{ transform: 'scaleX(-1)', filter: !nativeExposure.current && ev ? `brightness(${2 ** ev})` : undefined }}
+          />
+          {/* shade behind the words only, so the picture stays true for judging brightness */}
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-[62%] bg-gradient-to-b from-black/75 via-black/45 to-transparent" />
+        </>
       )}
 
       {/* text near the lens: top half of the screen */}
@@ -422,6 +514,39 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
         <div style={{ height: '70%' }} />
       </div>
 
+      {recording && (
+        <div
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-full bg-red-600 px-3 py-1 text-sm font-semibold tabular-nums text-white"
+          style={{ top: 'calc(env(safe-area-inset-top, 0px) + 6px)' }}
+        >
+          ● {Math.floor(elapsed / 60)}:{String(Math.floor(elapsed % 60)).padStart(2, '0')}
+        </div>
+      )}
+
+      {/* brightness: drag the sun up or down, double-tap to reset. Locked mid-take if it can't reach the file. */}
+      {settings.camera && (nativeExposure.current || !recording || viaCanvas.current) && (
+        <div
+          className="absolute right-0 top-[20%] h-[40%] w-14 touch-none select-none"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId)
+            drag.current = { y: e.clientY, ev }
+          }}
+          onPointerMove={(e) => drag.current && setExposure(drag.current.ev + (drag.current.y - e.clientY) / 160)}
+          onPointerUp={() => (drag.current = null)}
+          onPointerCancel={() => (drag.current = null)}
+          onDoubleClick={() => setExposure(0)}
+          aria-label="Brightness: drag up to brighten, down to darken"
+        >
+          <div className="absolute inset-y-0 left-1/2 w-px bg-white/40" />
+          <div
+            className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 text-center text-2xl text-yellow-300"
+            style={{ top: `${50 - ev * 45}%` }}
+          >
+            ☀{ev !== 0 && <div className="text-xs font-semibold">{ev > 0 ? '+' : ''}{ev.toFixed(1)}</div>}
+          </div>
+        </div>
+      )}
+
       {countdown > 0 && (
         <div className="absolute inset-0 grid place-items-center text-8xl font-bold text-white/90">{countdown}</div>
       )}
@@ -431,14 +556,14 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
       {/* controls */}
       <div className="safe-bottom absolute inset-x-0 bottom-0 space-y-3 bg-gradient-to-t from-black via-black/80 to-transparent px-4 pt-10 pb-4">
         <div className="flex items-center justify-between text-sm">
-          <button type="button" onClick={() => { stop(); onClose() }} className="whitespace-nowrap text-(--color-dim)">
+          <button type="button" onClick={() => { if (okToDiscard()) { stop(); onClose() } }} className="whitespace-nowrap text-(--color-dim)">
             ← Queue
           </button>
           <span className="truncate px-3 text-(--color-dim)">{index + 1}/{scripts.length} · {item.title}</span>
           <button
             type="button"
             disabled={index + 1 >= scripts.length}
-            onClick={() => { stop(); onIndex(index + 1) }}
+            onClick={() => { if (okToDiscard()) { stop(); onIndex(index + 1) } }}
             className="whitespace-nowrap text-(--color-dim) disabled:opacity-30"
           >
             Next →
@@ -463,6 +588,17 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
           <button type="button" onClick={() => update({ camera: !settings.camera })} className="rounded-full border border-(--color-edge) px-3 py-1.5">
             {settings.camera ? 'Camera on' : 'Camera off'}
           </button>
+          {settings.camera && zoom && (
+            <button type="button" onClick={cycleZoom} className="rounded-full border border-(--color-edge) px-3 py-1.5 tabular-nums">
+              {+zoom.value.toFixed(1)}×
+            </button>
+          )}
+          {!recording && !playing && floatProgress === null && (
+            <button type="button" onClick={() => void makeFloat()} className="rounded-full border border-(--color-edge) px-3 py-1.5">
+              {floatReady ? 'Remake float' : 'Float over Camera'}
+            </button>
+          )}
+          {settings.camera && camInfo && <span className="text-xs text-(--color-dim)">{camInfo}</span>}
         </div>
 
         <div className="flex items-center gap-3">
@@ -490,12 +626,44 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
           )}
         </div>
 
-        {saved && !recording && (
+        {floatProgress !== null && (
           <div className="flex items-center gap-3 rounded-2xl bg-(--color-panel) p-3 text-sm">
-            <span className="flex-1">Saved “{saved.name}”. Share it to Files → iCloud Drive → Alchemia → Raw and it edits itself.</span>
-            <button type="button" onClick={() => void share()} className="rounded-full bg-(--color-mine) px-4 py-2 font-semibold text-black">
-              Save
+            <span className="flex-1">
+              Making the float video… {Math.round(floatProgress * 100)}%. It plays through once at your scroll speed, so keep Cue open.
+            </span>
+            <button type="button" onClick={() => floatAbort.current?.abort()} className="rounded-full border border-(--color-edge) px-3 py-1.5">
+              Cancel
             </button>
+          </div>
+        )}
+
+        {floatReady && floatProgress === null && (
+          <div className="flex items-center gap-3 rounded-2xl bg-(--color-panel) p-3 text-sm">
+            <video ref={floatEl} src={floatVid.url} playsInline muted preload="auto" className="h-14 rounded-lg" />
+            <span className="flex-1">
+              Tap Float, swipe home, open Camera. Drag the window up under the lens, tap ▶ on it, then record.
+            </span>
+            <button type="button" onClick={startFloat} className="rounded-full bg-(--color-mine) px-4 py-2 font-semibold text-black">
+              Float
+            </button>
+          </div>
+        )}
+
+        {saved && !recording && (
+          <div className="space-y-2 rounded-2xl bg-(--color-panel) p-3 text-sm">
+            <p>
+              {saved.shared
+                ? `“${saved.name}” saved.`
+                : 'This take is only held in Cue until you save it. Save to Alchemia → Files → iCloud Drive → Alchemia → Raw and it edits itself.'}
+            </p>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => void share(true)} className="flex-1 rounded-full bg-(--color-mine) px-4 py-2 font-semibold text-black">
+                Save to Alchemia
+              </button>
+              <button type="button" onClick={() => void share(false)} className="rounded-full border border-(--color-edge) px-4 py-2">
+                Photos
+              </button>
+            </div>
           </div>
         )}
       </div>
