@@ -29,7 +29,8 @@ export interface PrompterSettings {
   /** Pixels per second when scrolling on its own. */
   speed: number
   mirror: boolean
-  camera: boolean
+  /** Film with this device's camera. Off: she films on another one. */
+  film: boolean
   follow: 'voice' | 'scroll'
 }
 
@@ -38,7 +39,7 @@ export const DEFAULT_PROMPTER: PrompterSettings = {
   fontSize: 34,
   speed: 38,
   mirror: false,
-  camera: true,
+  film: false,
   follow: 'scroll',
 }
 
@@ -66,28 +67,45 @@ const QUEUE_KEY = 'cue.queue.v1'
  * the link (#queue=<base64 JSON>). The last queue is kept so Cue reopens with it.
  */
 export function loadQueue(hash = location.hash): PrompterScript[] {
+  let kept: PrompterScript[] = []
+  try {
+    kept = JSON.parse(localStorage.getItem(QUEUE_KEY) ?? '[]') as PrompterScript[]
+  } catch {
+    // Nothing readable saved.
+  }
   const m = /[#&]queue=([^&]+)/.exec(hash)
   if (m) {
     try {
       const bin = atob(decodeURIComponent(m[1]).replace(/-/g, '+').replace(/_/g, '/'))
       const json = new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)))
-      const list = (JSON.parse(json) as PrompterScript[]).filter((s) => s && typeof s.script === 'string')
-      try {
-        localStorage.setItem(QUEUE_KEY, JSON.stringify(list))
-      } catch {
-        // Private mode: the queue just won't be remembered.
-      }
+      const sent = (JSON.parse(json) as PrompterScript[]).filter((s) => s && typeof s.script === 'string')
+      // a new queue replaces the old one, never the scripts she pasted herself
+      const list = [...sent, ...kept.filter(isPasted)]
+      saveQueue(list)
       history.replaceState(null, '', location.pathname + location.search)
       return list
     } catch {
       // A broken link falls through to the last saved queue.
     }
   }
+  return kept
+}
+
+export function saveQueue(list: PrompterScript[]): void {
   try {
-    return JSON.parse(localStorage.getItem(QUEUE_KEY) ?? '[]') as PrompterScript[]
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(list))
   } catch {
-    return []
+    // Private mode: the queue just won't be remembered.
   }
+}
+
+export const isPasted = (s: PrompterScript) => s.id.startsWith('pasted')
+
+/** A pasted script, named after its opening words. */
+export function pastedScript(text: string): PrompterScript {
+  const words = parseScript(text).words
+  const title = words.slice(0, 6).join(' ').replace(/[.,;:]$/, '')
+  return { id: `pasted-${Date.now()}`, title: words.length > 6 ? `${title}…` : title || 'Pasted script', script: text, caption: '', mood: '' }
 }
 
 const MARK_RE = /\[\s*(broll|b-roll|punch|pop|silence|sfx|music|move)\s*(?::\s*([^\]]+))?\]/gi

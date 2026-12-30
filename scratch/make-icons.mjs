@@ -1,13 +1,13 @@
 /**
  * Writes the app icons as PNGs with no image dependencies: a dark tile with an
- * amber play triangle, supersampled 3x for smooth edges. Full-bleed background
+ * ember play triangle, supersampled 3x for smooth edges. Full-bleed background
  * so iOS can apply its own corner mask.
  */
 import { deflateSync } from 'node:zlib'
 import { writeFileSync, mkdirSync } from 'node:fs'
 
-const BG = [0x16, 0x16, 0x1a]
-const FG = [0xf5, 0xa5, 0x24]
+const BG = [0x24, 0x1b, 0x18]
+const FG = [0xf2, 0x8a, 0x45]
 
 const crcTable = (() => {
   const table = new Int32Array(256)

@@ -1,30 +1,37 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import {
+  isPasted,
   loadPrompterSettings,
   loadQueue,
   markLabel,
   matchPosition,
   parseScript,
+  pastedScript,
   savePrompterSettings,
+  saveQueue,
   slug,
   type PrompterScript,
   type PrompterSettings,
 } from '../lib/prompter'
 import { renderFloat } from '../lib/float'
 import { useWakeLock } from '../lib/useWakeLock'
-
-interface Props {
-  onBack: () => void
-}
+import Icon from './Icon'
+import Row from './Row'
 
 /* ------------------------------------------------------------------------ */
 /* Queue: the scripts Aura approved in Alchemia Studio                       */
 /* ------------------------------------------------------------------------ */
-export default function Prompter({ onBack }: Props) {
+export default function Prompter() {
   const [settings, setSettings] = useState<PrompterSettings>(loadPrompterSettings)
-  const [scripts, setScripts] = useState<PrompterScript[] | null>(loadQueue)
+  const [scripts, setScripts] = useState<PrompterScript[]>(loadQueue)
   const [open, setOpen] = useState<number | null>(null)
-  const [pasted, setPasted] = useState('')
+  const [pasted, setPasted] = useState<string | null>(null) // null: the paste box is closed
+
+  const keep = (list: PrompterScript[]) => {
+    setScripts(list)
+    saveQueue(list)
+  }
 
   const update = useCallback((patch: Partial<PrompterSettings>) => {
     setSettings((s) => {
@@ -34,7 +41,7 @@ export default function Prompter({ onBack }: Props) {
     })
   }, [])
 
-  if (open !== null && scripts) {
+  if (open !== null) {
     return (
       <PrompterView
         scripts={scripts}
@@ -47,72 +54,97 @@ export default function Prompter({ onBack }: Props) {
     )
   }
 
-  return (
-    <div className="flex h-full flex-col">
-      <header className="safe-top flex items-end justify-between px-5 pt-6 pb-4">
-        <div>
-          <button type="button" onClick={onBack} className="mb-2 text-sm text-(--color-dim)">
-            ← Scripts
+  if (pasted !== null) {
+    return (
+      <form
+        className="safe-bottom flex min-h-0 flex-1 flex-col px-5"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!pasted.trim()) return
+          keep([pastedScript(pasted), ...scripts])
+          setPasted(null)
+          setOpen(0)
+        }}
+      >
+        <label htmlFor="paste" className="mb-2 text-base font-medium">
+          Your script
+        </label>
+        <textarea id="paste" autoFocus value={pasted} onChange={(e) => setPasted(e.target.value)} className="field min-h-0 flex-1 resize-none leading-normal" />
+        <p className="mt-2 text-sm leading-normal text-(--color-dim)">Leave an empty line between thoughts. Marks like [punch] show as small tags.</p>
+        <div className="mt-4 flex gap-3">
+          <button type="button" onClick={() => setPasted(null)} className="btn raised">
+            Cancel
           </button>
-          <h1 className="text-3xl font-bold tracking-tight">Teleprompter</h1>
-          <p className="mt-1 text-sm text-(--color-dim)">
-            {scripts === null ? 'Loading…' : `${scripts.length} ready to record`}
-          </p>
+          <button type="submit" disabled={!pasted.trim()} className="btn btn-main flex-1">
+            Open script
+          </button>
         </div>
-      </header>
+      </form>
+    )
+  }
 
-      <div className="flex-1 overflow-y-auto px-5 pb-8">
-        {scripts?.length === 0 && (
-          <p className="mb-4 rounded-xl border border-(--color-edge) bg-(--color-panel) p-3 text-sm text-(--color-dim)">
-            No scripts yet. In Alchemia Studio, tap “Film in Cue” on the production line, or paste a script below.
-          </p>
+  return (
+    <>
+      <div className="flex-1 overflow-y-auto px-5 pt-2 pb-6">
+        {scripts.length === 0 ? (
+          <div className="mt-[14vh]">
+            <h2 className="font-display text-2xl leading-tight">Nothing to film yet</h2>
+            <p className="mt-2 max-w-[34ch] text-base leading-normal text-(--color-dim)">
+              Paste a script here, or open one from Alchemia Studio on this device.
+            </p>
+          </div>
+        ) : (
+          <ul className="space-y-3">
+            {scripts.map((s, i) => {
+              const { words } = parseScript(s.script)
+              return (
+                <Row
+                  key={s.id}
+                  title={s.title}
+                  detail={`${words.length} words, about ${Math.max(1, Math.round(words.length / 150))} min`}
+                  onOpen={() => setOpen(i)}
+                  onDelete={isPasted(s) ? () => keep(scripts.filter((x) => x.id !== s.id)) : undefined}
+                />
+              )
+            })}
+          </ul>
         )}
-
-        <ul className="space-y-3">
-          {scripts?.map((s, i) => {
-            const { words } = parseScript(s.script)
-            return (
-              <li key={s.id}>
-                <button
-                  type="button"
-                  onClick={() => setOpen(i)}
-                  className="w-full rounded-2xl border border-(--color-edge) bg-(--color-panel) p-4 text-left"
-                >
-                  <div className="text-lg font-semibold leading-snug">{s.title}</div>
-                  <div className="mt-1 text-sm text-(--color-dim)">
-                    {words.length} words · about {Math.max(1, Math.round(words.length / 150))} min
-                    {s.mood ? ` · music: ${s.mood}` : ''}
-                  </div>
-                </button>
-              </li>
-            )
-          })}
-        </ul>
-
-        <details className="mt-6 rounded-2xl border border-dashed border-(--color-edge) p-4">
-          <summary className="cursor-pointer text-sm text-(--color-dim)">Paste a script instead</summary>
-          <textarea
-            value={pasted}
-            onChange={(e) => setPasted(e.target.value)}
-            rows={6}
-            placeholder="Paste any script. Edit marks like [punch] or [broll: hands] show as small tags."
-            className="mt-3 w-full rounded-xl border border-(--color-edge) bg-(--color-ink) p-3 text-base"
-          />
-          <button
-            type="button"
-            disabled={!pasted.trim()}
-            onClick={() => {
-              const s: PrompterScript = { id: 'pasted', title: 'Pasted script', script: pasted, caption: '', mood: '' }
-              setScripts((prev) => [s, ...(prev ?? []).filter((x) => x.id !== 'pasted')])
-              setOpen(0)
-            }}
-            className="mt-3 rounded-full bg-(--color-mine) px-4 py-2 font-semibold text-black disabled:opacity-40"
-          >
-            Open in teleprompter
-          </button>
-        </details>
       </div>
+      <div className="safe-bottom px-5 pt-3">
+        <button type="button" onClick={() => setPasted('')} className={`btn w-full ${scripts.length ? 'raised' : 'btn-main'}`}>
+          <Icon name="plus" /> Paste a script
+        </button>
+      </div>
+    </>
+  )
+}
+
+/** A line in the Adjust panel: what it is on the left, the control on the right. */
+function Setting({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-h-12 items-center justify-between gap-4">
+      <span className="text-base">{label}</span>
+      <span className="flex items-center gap-2 tabular-nums">{children}</span>
     </div>
+  )
+}
+
+function Step({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" aria-label={label} onClick={onClick} className="raised grid size-11 place-items-center rounded-full text-lg font-medium">
+      {children}
+    </button>
+  )
+}
+
+function OnOff({ label, on, onClick }: { label: string; on: boolean; onClick: () => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} onClick={onClick} className="flex min-h-11 items-center gap-3 text-(--color-dim)">
+      {on ? 'On' : 'Off'}
+      <span className={`flex h-8 w-13 rounded-full border border-[#83705f] p-0.5 ${on ? 'justify-end bg-(--color-dim)' : 'well'}`}>
+        <span className={`size-6.5 rounded-full ${on ? 'bg-(--color-ink)' : 'bg-(--color-dim)'}`} />
+      </span>
+    </button>
   )
 }
 
@@ -137,9 +169,11 @@ type SpeechRec = {
   onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
   onend: (() => void) | null
   onerror: ((e: { error: string }) => void) | null
+  onaudiostart: (() => void) | null
+  onspeechstart: (() => void) | null
 }
 
-/** Phones give the mic to one thing at a time: listening while recording can save a silent take. */
+/** Phones give the mic to one thing at a time: a running camera can leave Cue deaf, and listening can save a silent take. */
 const ONE_MIC = /iPhone|iPad|Android/.test(navigator.userAgent) || (navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1)
 
 function makeRecognizer(): SpeechRec | null {
@@ -159,6 +193,8 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   const [saved, setSaved] = useState<{ url: string; name: string; file: File; notes: File; shared: boolean } | null>(null)
   const [camError, setCamError] = useState('')
   const [voiceNote, setVoiceNote] = useState('')
+  const [hears, setHears] = useState(false) // lights the reading mark
+  const [adjusting, setAdjusting] = useState(false)
   const [camInfo, setCamInfo] = useState('')
   const [elapsed, setElapsed] = useState(0)
   const [ev, setEv] = useState(0) // brightness in stops, -1 (half) to +1 (double)
@@ -168,6 +204,7 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   const viaCanvas = useRef<(() => void) | null>(null) // set while recording through the brightness canvas
   const drag = useRef<{ y: number; ev: number } | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const mark = useRef<SVGSVGElement>(null)
   const video = useRef<HTMLVideoElement>(null)
   const stream = useRef<MediaStream | null>(null)
   const recorder = useRef<MediaRecorder | null>(null)
@@ -177,7 +214,10 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   const takesRef = useRef<number[]>([])
 
   const voice = settings.follow === 'voice'
-  const micForVoice = voice && ONE_MIC // the camera then runs without sound, so it can't record
+  const micForVoice = voice && ONE_MIC // no camera then, so no recording either
+  const camera = settings.film && !micForVoice
+  // from the tap itself, countdown included: iOS only lets a tap start listening
+  const listening = voice && (playing || countdown > 0)
 
   useWakeLock(true)
 
@@ -221,13 +261,13 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
 
   // camera
   useEffect(() => {
-    if (!settings.camera) return
+    if (!camera) return
     let cancelled = false
     navigator.mediaDevices
       ?.getUserMedia({
         video: { facingMode: 'user', width: { ideal: 1080 }, height: { ideal: 1920 }, frameRate: { ideal: 30 } },
         // phone-call voice processing (echo/noise/gain) makes a voiceover sound thin and pumped
-        audio: micForVoice ? false : { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       })
       .then((s) => {
         if (cancelled) return s.getTracks().forEach((t) => t.stop())
@@ -251,8 +291,9 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
       cancelled = true
       stream.current?.getTracks().forEach((t) => t.stop())
       stream.current = null
+      setCamInfo('')
     }
-  }, [settings.camera, micForVoice])
+  }, [camera])
 
   // reset when switching scripts
   useEffect(() => {
@@ -281,7 +322,7 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
 
   // voice follow
   useEffect(() => {
-    if (!playing || !voice) return
+    if (!listening) return
     const giveUp = (why: string) => {
       setVoiceNote(`${why} Using steady scroll for now.`)
       update({ follow: 'scroll' })
@@ -292,13 +333,18 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
       return
     }
     setVoiceNote('')
-    r.continuous = true
+    r.continuous = !ONE_MIC // iPhones and iPads go deaf in one long session: use short ones, back to back
     r.interimResults = true
     r.lang = 'en-US'
     let alive = true
     let silentEnds = 0 // sessions in a row that heard nothing and closed at once
     let startedAt = 0
     let retry = 0
+    let quiet = 0
+    let carried: string[] = [] // words from the session before, so a restart doesn't lose the thread
+    let latest: string[] = []
+    let micOn = false
+    let speech = false
     const listen = () => {
       startedAt = performance.now()
       try {
@@ -307,20 +353,39 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
         // already listening
       }
     }
-    const deaf = window.setTimeout(() => setVoiceNote('I can’t hear you yet. Check that nothing else is using the microphone.'), 8000)
+    r.onaudiostart = () => (micOn = true)
+    r.onspeechstart = () => (speech = true)
+    const deaf = window.setTimeout(() => {
+      const safari = window.matchMedia('(display-mode: standalone)').matches ? ' If it keeps happening, open Cue in Safari instead of from the Home Screen.' : ''
+      setVoiceNote(
+        (!micOn
+          ? 'The microphone hasn’t started. If your device asks, tap Allow, then Stop and Start again.'
+          : speech
+            ? 'I can hear you, but no words are coming back. Check the internet, and that Dictation is on in Settings, General, Keyboard.'
+            : 'The microphone is on, but I’m not getting any words. Close other apps using it, and check that Dictation is on in Settings, General, Keyboard.') + safari,
+      )
+      // a stuck session never ends by itself; ending it makes onend start a fresh one
+      if (micOn) r.stop()
+    }, 10000)
     r.onresult = (e) => {
       window.clearTimeout(deaf)
       setVoiceNote('')
       silentEnds = 0
+      setHears(true)
+      window.clearTimeout(quiet)
+      quiet = window.setTimeout(() => setHears(false), 1500)
       const heard: string[] = []
       for (let i = e.results.length - 1; i >= 0 && heard.length < 12; i--) heard.unshift(...e.results[i][0].transcript.trim().split(/\s+/))
-      const at = matchPosition(heard, words, posRef.current)
+      latest = heard
+      const at = matchPosition([...carried, ...heard], words, posRef.current)
       if (at === posRef.current) return
       posRef.current = at
       setPos(at)
       const el = scroller.current?.querySelector<HTMLElement>(`[data-w="${at}"]`)
-      if (el && scroller.current) {
-        scroller.current.scrollTo({ top: el.offsetTop - scroller.current.clientHeight * 0.22, behavior: 'smooth' })
+      if (el && scroller.current && mark.current) {
+        const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        const line = scroller.current.getBoundingClientRect().top - mark.current.getBoundingClientRect().top
+        scroller.current.scrollTo({ top: el.offsetTop + line, behavior: still ? 'auto' : 'smooth' })
       }
     }
     r.onerror = ({ error }) => {
@@ -332,6 +397,8 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
     }
     r.onend = () => {
       if (!alive) return
+      if (latest.length) carried = latest.slice(-8)
+      latest = []
       silentEnds = performance.now() - startedAt < 1000 ? silentEnds + 1 : 0
       if (silentEnds >= 5) return giveUp('Listening keeps stopping.')
       retry = window.setTimeout(listen, silentEnds * 200)
@@ -341,10 +408,12 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
       alive = false
       window.clearTimeout(deaf)
       window.clearTimeout(retry)
-      r.onresult = r.onerror = r.onend = null
+      window.clearTimeout(quiet)
+      setHears(false)
+      r.onresult = r.onerror = r.onend = r.onaudiostart = r.onspeechstart = null
       r.stop()
     }
-  }, [playing, voice, words, update])
+  }, [listening, words, update])
 
   // recording timer
   useEffect(() => {
@@ -413,13 +482,14 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
     if (!okToDiscard()) return
     setSaved(null)
     setVoiceNote('')
+    setAdjusting(false)
     if (voice && posRef.current >= words.length - 5) {
       // finished last time: bring the first line back so there's something to read
       posRef.current = -1
       setPos(-1)
       scroller.current?.scrollTo({ top: 0 })
     }
-    setCountdown(3)
+    flushSync(() => setCountdown(3)) // now, not a moment later: iOS wants listening to start inside the tap
     let n = 3
     const id = window.setInterval(() => {
       n -= 1
@@ -500,9 +570,12 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
     }
   }
 
+  const running = playing || recording || countdown > 0
+  const readingLine = 'calc(env(safe-area-inset-top, 0px) + 84px)'
+
   return (
-    <div className="fixed inset-0 bg-black">
-      {settings.camera && (
+    <div className={`fixed inset-0 ${camera ? 'bg-black' : 'bg-(--color-ink)'}`}>
+      {camera && (
         <>
           {/* contain, not cover: the preview shows exactly the frame being recorded */}
           <video
@@ -514,53 +587,85 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
             style={{ transform: 'scaleX(-1)', filter: !nativeExposure.current && ev ? `brightness(${2 ** ev})` : undefined }}
           />
           {/* shade behind the words only, so the picture stays true for judging brightness */}
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-[62%] bg-gradient-to-b from-black/75 via-black/45 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-[62%] bg-gradient-to-b from-black/80 via-black/55 to-transparent" />
         </>
       )}
 
-      {/* text near the lens: top half of the screen */}
-      <div
-        ref={scroller}
-        className="safe-top absolute inset-x-0 top-0 overflow-y-auto px-6"
-        style={{ height: '58%', transform: settings.mirror ? 'scaleX(-1)' : undefined, scrollbarWidth: 'none' }}
-        onClick={() => (playing ? setPlaying(false) : setPlaying(true))}
-      >
-        <div style={{ height: '18%' }} />
-        {beats.map((beat, bi) => (
-          <p key={bi} className="mb-8 font-semibold" style={{ fontSize: settings.fontSize, lineHeight: 1.28 }}>
-            {beat.tokens.map((tok, ti) =>
-              tok.type === 'mark' ? (
-                <span
-                  key={ti}
-                  className="mx-1 inline-block rounded-full border border-(--color-mine) px-2 py-0.5 align-middle text-(--color-mine)"
-                  style={{ fontSize: Math.max(12, settings.fontSize * 0.38), fontWeight: 500 }}
-                >
-                  {markLabel(tok.mark)}
-                </span>
-              ) : (
-                <span key={ti} data-w={tok.index} style={{ opacity: tok.index <= pos ? 0.35 : 1, transition: 'opacity .2s' }}>
-                  {tok.text}{' '}
-                </span>
-              ),
-            )}
-          </p>
-        ))}
-        <div style={{ height: '70%' }} />
+      {/* with the camera on, the words stay in the top half, near the lens */}
+      <div className="absolute inset-x-0 top-0 mx-auto max-w-3xl" style={{ height: camera ? '58%' : running ? 'calc(100% - 110px)' : '66%', transform: settings.mirror ? 'scaleX(-1)' : undefined }}>
+        <div
+          ref={scroller}
+          data-tap
+          className={`absolute inset-0 overflow-y-auto pl-10 ${camera ? 'pr-14' : 'pr-6'}`}
+          style={{ scrollbarWidth: 'none', maskImage: `linear-gradient(to bottom, transparent calc(env(safe-area-inset-top, 0px) + ${running ? 16 : 56}px), #000 calc(env(safe-area-inset-top, 0px) + 80px), #000 80%, transparent)` }}
+          onClick={() => flushSync(() => setPlaying(!playing))}
+        >
+          <div style={{ height: readingLine }} />
+          {beats.map((beat, bi) => (
+            <p key={bi} className="mb-8 font-semibold" style={{ fontSize: settings.fontSize, lineHeight: 1.28 }}>
+              {beat.tokens.map((tok, ti) =>
+                tok.type === 'mark' ? (
+                  <span
+                    key={ti}
+                    className="mr-2 inline-block rounded-md bg-(--color-raised) px-2 align-middle font-normal text-(--color-dim)"
+                    style={{ fontSize: Math.max(12, settings.fontSize * 0.38) }}
+                  >
+                    {markLabel(tok.mark)}
+                  </span>
+                ) : (
+                  <span key={ti} data-w={tok.index} style={{ opacity: tok.index <= pos ? 0.35 : 1, transition: 'opacity .2s' }}>
+                    {tok.text}{' '}
+                  </span>
+                ),
+              )}
+            </p>
+          ))}
+          <div className="h-svh" />
+        </div>
+        <svg
+          ref={mark}
+          aria-hidden
+          data-lit={playing && (!voice || hears)}
+          className="reading-mark pointer-events-none absolute left-3"
+          style={{ top: readingLine, height: settings.fontSize * 1.28 }}
+          width="16"
+          viewBox="0 0 16 20"
+          fill="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        >
+          <path d="M2 2l12 8-12 8z" />
+        </svg>
       </div>
+
+      {!running && (
+        <header className="safe-top absolute inset-x-0 top-0 mx-auto max-w-3xl px-4">
+          <div className="flex items-center justify-between gap-3 pt-2">
+            <button type="button" onClick={() => okToDiscard() && onClose()} className="btn-text pr-2">
+              <Icon name="back" /> Scripts
+            </button>
+            {index + 1 < scripts.length && (
+              <button type="button" onClick={() => okToDiscard() && onIndex(index + 1)} className="btn-text pl-2">
+                Next script <Icon name="next" />
+              </button>
+            )}
+          </div>
+        </header>
+      )}
 
       {recording && (
         <div
-          className="pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-full bg-red-600 px-3 py-1 text-sm font-semibold tabular-nums text-white"
-          style={{ top: 'calc(env(safe-area-inset-top, 0px) + 6px)' }}
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-full bg-(--color-rec) px-4 py-1 text-base font-semibold tabular-nums text-white"
+          style={{ top: 'calc(env(safe-area-inset-top, 0px) + 8px)' }}
         >
-          ● {Math.floor(elapsed / 60)}:{String(Math.floor(elapsed % 60)).padStart(2, '0')}
+          Rec {Math.floor(elapsed / 60)}:{String(Math.floor(elapsed % 60)).padStart(2, '0')}
         </div>
       )}
 
       {/* brightness: drag the sun up or down, double-tap to reset. Locked mid-take if it can't reach the file. */}
-      {settings.camera && (nativeExposure.current || !recording || viaCanvas.current) && (
+      {camera && (nativeExposure.current || !recording || viaCanvas.current) && (
         <div
-          className="absolute right-0 top-[20%] h-[40%] w-14 touch-none select-none"
+          className="absolute right-0 top-[20%] h-[34%] w-14 touch-none select-none"
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId)
             drag.current = { y: e.clientY, ev }
@@ -572,148 +677,157 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
           aria-label="Brightness: drag up to brighten, down to darken"
         >
           <div className="absolute inset-y-0 left-1/2 w-px bg-white/40" />
-          <div
-            className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 text-center text-2xl text-yellow-300"
-            style={{ top: `${50 - ev * 45}%` }}
-          >
-            ☀{ev !== 0 && <div className="text-xs font-semibold">{ev > 0 ? '+' : ''}{ev.toFixed(1)}</div>}
+          <div className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 text-center text-2xl" style={{ top: `${50 - ev * 45}%` }}>
+            ☀&#xFE0E;{ev !== 0 && <div className="text-xs font-semibold tabular-nums">{ev > 0 ? '+' : ''}{ev.toFixed(1)}</div>}
           </div>
         </div>
       )}
 
       {countdown > 0 && (
-        <div className="absolute inset-0 grid place-items-center text-8xl font-bold text-white/90">{countdown}</div>
+        <div className="absolute inset-0 grid place-items-center bg-black/45 font-display text-9xl tabular-nums">{countdown}</div>
       )}
 
-      {camError && <p className="absolute inset-x-4 top-[60%] rounded-xl bg-black/70 p-3 text-sm">{camError}</p>}
-
-      {voiceNote && <p role="status" className="absolute inset-x-4 top-[52%] rounded-xl bg-black/80 p-3 text-sm">{voiceNote}</p>}
-
-      {/* controls */}
-      <div className="safe-bottom absolute inset-x-0 bottom-0 space-y-3 bg-gradient-to-t from-black via-black/80 to-transparent px-4 pt-10 pb-4">
-        <div className="flex items-center justify-between text-sm">
-          <button type="button" onClick={() => { if (okToDiscard()) { stop(); onClose() } }} className="whitespace-nowrap text-(--color-dim)">
-            ← Queue
-          </button>
-          <span className="truncate px-3 text-(--color-dim)">{index + 1}/{scripts.length} · {item.title}</span>
-          <button
-            type="button"
-            disabled={index + 1 >= scripts.length}
-            onClick={() => { if (okToDiscard()) { stop(); onIndex(index + 1) } }}
-            className="whitespace-nowrap text-(--color-dim) disabled:opacity-30"
-          >
-            Next →
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <button
-            type="button"
-            aria-pressed={voice}
-            disabled={recording}
-            onClick={() => { setVoiceNote(''); update({ follow: voice ? 'scroll' : 'voice' }) }}
-            className={`rounded-full border px-3 py-1.5 disabled:opacity-40 ${voice ? 'border-(--color-mine) bg-(--color-mine) font-semibold text-black' : 'border-(--color-edge)'}`}
-          >
-            {voice ? 'Follow my voice: on' : 'Follow my voice: off'}
-          </button>
-          {settings.follow === 'scroll' && (
-            <span className="flex items-center gap-1">
-              <button type="button" onClick={() => update({ speed: Math.max(10, settings.speed - 6) })} className="rounded-full border border-(--color-edge) px-3 py-1.5">slower</button>
-              <button type="button" onClick={() => update({ speed: Math.min(140, settings.speed + 6) })} className="rounded-full border border-(--color-edge) px-3 py-1.5">faster</button>
-            </span>
-          )}
-          <button type="button" onClick={() => update({ fontSize: Math.max(20, settings.fontSize - 3) })} className="rounded-full border border-(--color-edge) px-3 py-1.5">A−</button>
-          <button type="button" onClick={() => update({ fontSize: Math.min(64, settings.fontSize + 3) })} className="rounded-full border border-(--color-edge) px-3 py-1.5">A+</button>
-          <button type="button" onClick={() => update({ mirror: !settings.mirror })} className="rounded-full border border-(--color-edge) px-3 py-1.5">
-            {settings.mirror ? 'Mirrored' : 'Mirror'}
-          </button>
-          <button type="button" onClick={() => update({ camera: !settings.camera })} className="rounded-full border border-(--color-edge) px-3 py-1.5">
-            {settings.camera ? 'Camera on' : 'Camera off'}
-          </button>
-          {settings.camera && zoom && (
-            <button type="button" onClick={cycleZoom} className="rounded-full border border-(--color-edge) px-3 py-1.5 tabular-nums">
-              {+zoom.value.toFixed(1)}×
-            </button>
-          )}
-          {!recording && !playing && floatProgress === null && (
-            <button type="button" onClick={() => void makeFloat()} className="rounded-full border border-(--color-edge) px-3 py-1.5">
-              {floatReady ? 'Remake float' : 'Float over Camera'}
-            </button>
-          )}
-          {settings.camera && camInfo && <span className="text-xs text-(--color-dim)">{camInfo}</span>}
-        </div>
-
-        {micForVoice && !playing && (
-          <p className="text-sm text-(--color-dim)">
-            Cue uses the microphone to follow you, so film with another device. To record here, turn Follow my voice off.
-          </p>
-        )}
-
-        <div className="flex items-center gap-3">
-          {!playing && !recording && (
-            <>
-              <button type="button" onClick={() => start(true)} disabled={!settings.camera || micForVoice} className="flex-1 rounded-full bg-red-600 py-3 text-lg font-semibold text-white disabled:opacity-40">
-                ● Record
-              </button>
-              <button type="button" onClick={() => start(false)} className="rounded-full border border-(--color-edge) px-5 py-3 text-lg">
-                {micForVoice ? 'Start' : 'Practice'}
-              </button>
-            </>
-          )}
-          {(playing || recording) && (
-            <>
-              {recording && (
-                <button type="button" onClick={markTake} className="flex-1 rounded-full bg-(--color-mine) py-3 text-lg font-semibold text-black">
-                  ★ Good take {takes.length ? `(${takes.length})` : ''}
-                </button>
-              )}
-              <button type="button" onClick={stop} className="flex-1 rounded-full border border-white py-3 text-lg font-semibold">
-                ■ Stop
-              </button>
-            </>
-          )}
-        </div>
-
-        {floatProgress !== null && (
-          <div className="flex items-center gap-3 rounded-2xl bg-(--color-panel) p-3 text-sm">
-            <span className="flex-1">
-              Making the float video… {Math.round(floatProgress * 100)}%. It plays through once at your scroll speed, so keep Cue open.
-            </span>
-            <button type="button" onClick={() => floatAbort.current?.abort()} className="rounded-full border border-(--color-edge) px-3 py-1.5">
-              Cancel
-            </button>
-          </div>
-        )}
-
-        {floatReady && floatProgress === null && (
-          <div className="flex items-center gap-3 rounded-2xl bg-(--color-panel) p-3 text-sm">
-            <video ref={floatEl} src={floatVid.url} playsInline muted preload="auto" className="h-14 rounded-lg" />
-            <span className="flex-1">
-              Tap Float, swipe home, open Camera. Drag the window up under the lens, tap ▶ on it, then record.
-            </span>
-            <button type="button" onClick={startFloat} className="rounded-full bg-(--color-mine) px-4 py-2 font-semibold text-black">
-              Float
-            </button>
-          </div>
-        )}
-
-        {saved && !recording && (
-          <div className="space-y-2 rounded-2xl bg-(--color-panel) p-3 text-sm">
-            <p>
-              {saved.shared
-                ? `“${saved.name}” saved.`
-                : 'This take is only held in Cue until you save it. Save to Alchemia → Files → iCloud Drive → Alchemia → Raw and it edits itself.'}
+      {/* controls: before a take you choose, during one you only stop */}
+      <div className={`safe-bottom absolute inset-x-0 bottom-0 pt-10 ${camera ? 'bg-gradient-to-t from-black via-black/80 to-transparent' : ''}`}>
+        <div className="mx-auto max-w-3xl space-y-3 px-4">
+          {camera && camError && <p className="raised rounded-2xl p-4 text-base leading-normal">{camError}</p>}
+          {voiceNote && (
+            <p role="status" className="raised rounded-2xl p-4 text-base leading-normal">
+              {voiceNote}
             </p>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => void share(true)} className="flex-1 rounded-full bg-(--color-mine) px-4 py-2 font-semibold text-black">
-                Save to Alchemia
-              </button>
-              <button type="button" onClick={() => void share(false)} className="rounded-full border border-(--color-edge) px-4 py-2">
-                Photos
+          )}
+
+          {floatProgress !== null && (
+            <div className="raised flex items-center gap-3 rounded-2xl p-4 text-base">
+              <span className="flex-1 leading-normal">
+                Making the floating script, {Math.round(floatProgress * 100)}%. It plays through once at your scroll speed, so keep Cue open.
+              </span>
+              <button type="button" onClick={() => floatAbort.current?.abort()} className="btn-text">
+                Cancel
               </button>
             </div>
-          </div>
-        )}
+          )}
+
+          {floatReady && floatProgress === null && !running && (
+            <div className="raised flex items-center gap-3 rounded-2xl p-4 text-base">
+              <video ref={floatEl} src={floatVid.url} playsInline muted preload="auto" className="h-14 rounded-lg" />
+              <span className="flex-1 leading-normal">Tap Float, open Camera, drag the window under the lens, then tap play on it and record.</span>
+              <button type="button" onClick={startFloat} className="btn well">
+                Float
+              </button>
+            </div>
+          )}
+
+          {saved && !recording && (
+            <div className="raised space-y-4 rounded-3xl p-5">
+              <div>
+                <h2 className="font-display text-2xl leading-tight">{saved.shared ? 'Take saved' : 'Save this take'}</h2>
+                <p className="mt-2 text-base leading-normal text-(--color-dim)">
+                  {saved.shared ? saved.name : 'It’s only in Cue until you do. In Files, choose iCloud Drive, Alchemia, Raw and it edits itself.'}
+                </p>
+              </div>
+              <div className="flex gap-3">
+                <button type="button" onClick={() => void share(true)} className={`btn flex-1 ${saved.shared ? 'well' : 'btn-main'}`}>
+                  Save to Alchemia
+                </button>
+                <button type="button" onClick={() => void share(false)} className="btn well">
+                  Photos
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!running && !saved && (
+            <div className="flex items-center gap-2">
+              <div role="group" aria-label="How the script moves" className="seg flex-1">
+                <button type="button" aria-pressed={voice} onClick={() => { setVoiceNote(''); update({ follow: 'voice' }) }}>
+                  Follow my voice
+                </button>
+                <button type="button" aria-pressed={!voice} onClick={() => { setVoiceNote(''); update({ follow: 'scroll' }) }}>
+                  Steady scroll
+                </button>
+              </div>
+              <button type="button" aria-label="Adjust" aria-expanded={adjusting} onClick={() => setAdjusting(!adjusting)} className={`grid size-13 shrink-0 place-items-center rounded-full ${adjusting ? 'well' : 'raised'}`}>
+                <Icon name="adjust" />
+              </button>
+            </div>
+          )}
+
+          {!running && !saved && adjusting && (
+            <div className="rounded-3xl bg-(--color-panel) px-5 py-3">
+              <Setting label="Text size">
+                <Step label="Smaller text" onClick={() => update({ fontSize: Math.max(20, settings.fontSize - 3) })}>−</Step>
+                <span className="w-8 text-center">{settings.fontSize}</span>
+                <Step label="Bigger text" onClick={() => update({ fontSize: Math.min(64, settings.fontSize + 3) })}>+</Step>
+              </Setting>
+              {!voice && (
+                <Setting label="Scroll speed">
+                  <Step label="Slower" onClick={() => update({ speed: Math.max(10, settings.speed - 6) })}>−</Step>
+                  <span className="w-8 text-center">{settings.speed}</span>
+                  <Step label="Faster" onClick={() => update({ speed: Math.min(140, settings.speed + 6) })}>+</Step>
+                </Setting>
+              )}
+              <Setting label="Film on this device">
+                {camera && camInfo && <span className="text-sm text-(--color-dim)">{camInfo}</span>}
+                <OnOff label="Film on this device" on={settings.film} onClick={() => update({ film: !settings.film })} />
+              </Setting>
+              {camera && zoom && (
+                <Setting label="Zoom">
+                  <button type="button" onClick={cycleZoom} className="btn raised">{+zoom.value.toFixed(1)}×</button>
+                </Setting>
+              )}
+              <Setting label="Flip text for mirror glass">
+                <OnOff label="Flip text for mirror glass" on={settings.mirror} onClick={() => update({ mirror: !settings.mirror })} />
+              </Setting>
+              {settings.film && !voice && floatProgress === null && (
+                <Setting label="Float over the Camera app">
+                  <button type="button" onClick={() => { setAdjusting(false); void makeFloat() }} className="btn raised">
+                    {floatReady ? 'Remake' : 'Make'}
+                  </button>
+                </Setting>
+              )}
+            </div>
+          )}
+
+          {settings.film && micForVoice && !running && !adjusting && (
+            <p className="text-sm leading-normal text-(--color-dim)">To film on this device, use steady scroll. Cue can’t hear you and record at the same time here.</p>
+          )}
+
+          {!running && (
+            <div className="flex items-center gap-3">
+              {camera && (
+                <button type="button" disabled={!camInfo} onClick={() => start(true)} className={`btn flex-1 ${saved && !saved.shared ? 'well' : 'btn-rec'}`}>
+                  {saved ? 'Record again' : 'Record'}
+                </button>
+              )}
+              <button type="button" onClick={() => start(false)} className={`btn ${camera ? 'raised' : 'btn-main flex-1'}`}>
+                {camera ? 'Practice' : 'Start'}
+              </button>
+            </div>
+          )}
+
+          {recording && !playing && <p className="text-center text-base text-(--color-dim)">Paused, still recording. Tap the words to go on.</p>}
+
+          {(playing || recording) && (
+            <div className="flex items-center gap-3">
+              {!voice && playing && !recording && (
+                <>
+                  <Step label="Slower" onClick={() => update({ speed: Math.max(10, settings.speed - 6) })}>−</Step>
+                  <span className="text-sm text-(--color-dim)">Speed</span>
+                  <Step label="Faster" onClick={() => update({ speed: Math.min(140, settings.speed + 6) })}>+</Step>
+                </>
+              )}
+              {recording && (
+                <button type="button" onClick={markTake} className="btn btn-main flex-1 tabular-nums">
+                  Good take{takes.length ? ` (${takes.length})` : ''}
+                </button>
+              )}
+              <button type="button" onClick={stop} className="btn raised flex-1">
+                Stop
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )

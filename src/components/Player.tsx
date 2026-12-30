@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Script, ScriptLine } from '../types'
 import { loadScript, saveScript } from '../lib/storage'
 import { textForSpeech } from '../lib/parser'
@@ -18,6 +18,7 @@ import {
   type AppSettings,
 } from '../lib/settings'
 import { useWakeLock } from '../lib/useWakeLock'
+import Icon from './Icon'
 import Settings from './Settings'
 
 interface Props {
@@ -243,10 +244,7 @@ export default function Player({ scriptId, onBack }: Props) {
   const progress = lines.length > 0 ? `${index + 1} / ${lines.length}` : ''
   const unsupported = !speechSupported()
 
-  const roleCount = useMemo(
-    () => (script ? script.characters.length : 0),
-    [script],
-  )
+  const askPart = !isPlaying && index === 0 && myRole === null && settings.mode === 'rehearse' && (script?.characters.length ?? 0) > 0
 
   if (!script) {
     return (
@@ -256,32 +254,26 @@ export default function Player({ scriptId, onBack }: Props) {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="safe-top flex items-center justify-between border-b border-(--color-edge) px-4 pt-4 pb-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="rounded-lg px-2 py-1 text-base text-(--color-dim) active:text-white"
-        >
-          ‹ Scripts
-        </button>
-        <div className="min-w-0 flex-1 px-2 text-center">
-          <div className="truncate text-sm font-semibold">{script.title}</div>
-          <div className="text-xs text-(--color-dim)">
-            {progress}
-            {myRole ? ` · you: ${myRole}` : roleCount > 0 ? ' · no part chosen' : ''}
+      <header className="safe-top">
+        <div className="mx-auto flex max-w-2xl items-center gap-2 px-4 pt-2 pb-3">
+          <button type="button" onClick={onBack} className="btn-text pr-2">
+            <Icon name="back" /> Scenes
+          </button>
+          <div className="min-w-0 flex-1 text-center">
+            <div className="truncate font-display text-lg leading-tight">{script.title}</div>
+            <div className="text-sm text-(--color-dim) tabular-nums">
+              {progress}
+              {myRole && settings.mode === 'rehearse' ? `, you play ${myRole}` : ''}
+            </div>
           </div>
+          <button type="button" onClick={() => setShowSettings(true)} className="btn-text pl-2">
+            <Icon name="adjust" /> Setup
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowSettings(true)}
-          className="rounded-lg px-2 py-1 text-base text-(--color-dim) active:text-white"
-        >
-          Setup
-        </button>
       </header>
 
       {unsupported && (
-        <div className="bg-red-950 px-4 py-2 text-center text-sm text-red-200">
+        <div className="px-5 py-2 text-base text-(--color-warn)">
           This browser has no speech engine. Open the app in Safari.
         </div>
       )}
@@ -305,16 +297,16 @@ export default function Player({ scriptId, onBack }: Props) {
                   lineRefs.current[i] = el
                 }}
                 className={`py-3 transition-opacity duration-300 ${
-                  active ? 'opacity-100' : dimmed ? 'opacity-25' : 'opacity-50'
+                  active ? 'opacity-100' : dimmed ? 'opacity-30' : 'opacity-55'
                 }`}
               >
                 {line.kind === 'dialogue' && (
                   <div
-                    className={`mb-1 text-xs font-semibold tracking-[0.15em] ${
+                    className={`mb-1 text-sm font-semibold ${
                       mine ? 'text-(--color-mine)' : 'text-(--color-dim)'
                     }`}
                   >
-                    {mine ? 'YOU' : line.character}
+                    {mine ? 'You' : line.character}
                   </div>
                 )}
                 <div
@@ -324,7 +316,7 @@ export default function Player({ scriptId, onBack }: Props) {
                       : `${dialogueSize(line.text, active)} leading-snug ${
                           active ? 'font-semibold' : ''
                         }`
-                  } ${mine ? 'border-l-4 border-(--color-mine) pl-3' : ''}`}
+                  } ${mine ? 'text-(--color-mine)' : ''}`}
                 >
                   {line.text}
                 </div>
@@ -336,7 +328,7 @@ export default function Player({ scriptId, onBack }: Props) {
       </div>
 
       {awaitingMe && (
-        <div className="relative overflow-hidden bg-(--color-mine) text-black">
+        <div className="relative overflow-hidden bg-(--color-mine) text-(--color-on-mine)">
           {settings.advance === 'timed' && !holding && (
             <div
               key={`${index}-${myLineMs}`}
@@ -345,12 +337,12 @@ export default function Player({ scriptId, onBack }: Props) {
             />
           )}
           <div className="relative flex items-center justify-between gap-3 px-4 py-3">
-            <span className="text-base font-bold">
+            <span className="text-base font-semibold">
               {settings.advance === 'timed'
                 ? holding
-                  ? 'Holding — take your time'
+                  ? 'Holding, take your time'
                   : 'Your line…'
-                : "Your line — tap anywhere when you're done"}
+                : 'Your line. Tap anywhere when you’re done'}
             </span>
             {settings.advance === 'timed' && (
               <button
@@ -359,50 +351,50 @@ export default function Player({ scriptId, onBack }: Props) {
                   e.stopPropagation()
                   setHolding((h) => !h)
                 }}
-                className="shrink-0 rounded-lg border border-black/30 px-3 py-2 text-sm font-bold active:bg-black/10"
+                className="min-h-11 shrink-0 rounded-full border border-(--color-on-mine) px-5 text-base font-semibold"
               >
-                {holding ? 'RESUME' : 'HOLD'}
+                {holding ? 'Resume' : 'Hold'}
               </button>
             )}
           </div>
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={prev}
-        className="border-t border-(--color-edge) py-2 text-xs tracking-wide text-(--color-dim) active:bg-white/10"
-      >
-        ‹ PREVIOUS LINE
-      </button>
+      {askPart && (
+        <div className="mx-auto w-full max-w-2xl px-5 pt-3">
+          <h2 className="font-display text-xl leading-tight">Which part is yours?</h2>
+          <div className="mt-3 flex max-h-40 flex-wrap gap-2 overflow-y-auto pb-1">
+            {script.characters.map((name) => (
+              <button key={name} type="button" onClick={() => setRole(name)} className="btn raised px-5">
+                {name}
+              </button>
+            ))}
+            <button type="button" onClick={() => updateSettings({ mode: 'read' })} className="btn-text px-3">
+              Just read it to me
+            </button>
+          </div>
+        </div>
+      )}
 
-      <div className="safe-bottom grid grid-cols-3 gap-px border-t border-(--color-edge) bg-(--color-edge)">
-        <button
-          type="button"
-          onClick={repeat}
-          className="flex h-24 flex-col items-center justify-center gap-1 bg-(--color-ink) active:bg-white/10"
-        >
-          <span className="text-2xl">↺</span>
-          <span className="text-xs tracking-wide text-(--color-dim)">AGAIN</span>
-        </button>
-        <button
-          type="button"
-          onClick={togglePlay}
-          className="flex h-24 flex-col items-center justify-center gap-1 bg-(--color-ink) active:bg-white/10"
-        >
-          <span className="text-2xl">{isPlaying ? '❚❚' : '▶'}</span>
-          <span className="text-xs tracking-wide text-(--color-dim)">
-            {isPlaying ? 'PAUSE' : 'PLAY'}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={next}
-          className="flex h-24 flex-col items-center justify-center gap-1 bg-(--color-ink) active:bg-white/10"
-        >
-          <span className="text-2xl">▶▶</span>
-          <span className="text-xs tracking-wide text-(--color-dim)">NEXT</span>
-        </button>
+      <div className="safe-bottom mx-auto grid w-full max-w-md grid-cols-4 items-center px-4 pt-4">
+        {(
+          [
+            ['Back', 'back', prev],
+            ['Again', 'again', repeat],
+            [isPlaying ? 'Pause' : 'Play', isPlaying ? 'pause' : 'play', togglePlay],
+            ['Next', 'next', next],
+          ] as const
+        ).map(([label, icon, act]) => {
+          const main = act === togglePlay
+          return (
+            <button key={icon === 'pause' ? 'play' : icon} type="button" onClick={act} className="flex min-h-24 flex-col items-center justify-end gap-2 text-sm text-(--color-dim)">
+              <span className={`grid place-items-center rounded-full ${main ? 'btn-main size-16' : 'raised size-13 text-(--color-them)'}`}>
+                <Icon name={icon} size={main ? 28 : 22} />
+              </span>
+              {label}
+            </button>
+          )
+        })}
       </div>
 
       {showSettings && (

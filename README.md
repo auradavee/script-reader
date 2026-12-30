@@ -44,8 +44,8 @@ The dev server binds to the local network, so the address it prints under
 Turn on **Follow my voice** and the script moves as the words are said, waits
 through ad-libs, and goes back when a line is started over. Listening uses the
 browser's own speech service, so the audio may go to Apple or Google. On phones
-and tablets it needs the microphone to itself, so Cue can't record at the same
-time: film with another device, or use steady scroll.
+and tablets it needs the microphone to itself, so it can't be combined with
+**Film on this device** (off by default, under the adjust button).
 
 Check the matching with `npx tsx scratch/follow-check.ts`.
 

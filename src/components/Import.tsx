@@ -4,6 +4,7 @@ import { parseScript } from '../lib/parser'
 import { extractPdfText, readTextFile } from '../lib/pdf'
 import { saveScript } from '../lib/storage'
 import { uid } from '../lib/uid'
+import Icon from './Icon'
 
 interface Props {
   onCancel: () => void
@@ -100,27 +101,15 @@ export default function Import({ onCancel, onSaved }: Props) {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="safe-top flex items-center justify-between px-5 pt-6 pb-4">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="text-base text-(--color-dim) active:text-white"
-        >
-          Cancel
+      <header className="safe-top mx-auto w-full max-w-2xl px-5">
+        <button type="button" onClick={onCancel} className="btn-text mt-2 pr-3">
+          <Icon name="back" /> Scenes
         </button>
-        <h1 className="text-lg font-semibold">Add script</h1>
-        <button
-          type="button"
-          onClick={save}
-          disabled={!canSave}
-          className="text-base font-semibold text-(--color-mine) disabled:text-(--color-dim)"
-        >
-          Save
-        </button>
+        <h1 className="pt-2 pb-5 font-display text-3xl leading-none">Add a scene</h1>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-5 pb-6">
-        <label className="mb-2 block text-sm text-(--color-dim)" htmlFor="title">
+      <div className="mx-auto w-full max-w-2xl flex-1 overflow-y-auto px-5 pb-6">
+        <label className="mb-2 block text-base font-medium" htmlFor="title">
           Title
         </label>
         <input
@@ -128,7 +117,7 @@ export default function Import({ onCancel, onSaved }: Props) {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           placeholder={suggestedTitle}
-          className="mb-5 w-full rounded-xl border border-(--color-edge) bg-(--color-panel) px-4 py-3 text-base outline-none focus:border-(--color-dim)"
+          className="field mb-6"
         />
 
         <input
@@ -142,19 +131,19 @@ export default function Import({ onCancel, onSaved }: Props) {
           type="button"
           onClick={() => fileInput.current?.click()}
           disabled={fileState.status === 'reading'}
-          className="mb-3 w-full rounded-xl border border-dashed border-(--color-edge) bg-(--color-panel) py-4 text-base font-semibold active:bg-white/5 disabled:text-(--color-dim)"
+          className="btn raised mb-6 w-full"
         >
           {fileState.status === 'reading' ? fileState.label : 'Upload a PDF or text file'}
         </button>
 
         {fileState.status === 'error' && (
-          <p className="mb-3 rounded-xl border border-red-900 bg-red-950/50 px-4 py-3 text-sm text-red-200">
+          <p className="mb-6 text-base leading-normal text-(--color-warn)">
             {fileState.message}
           </p>
         )}
 
-        <label className="mb-2 block text-sm text-(--color-dim)" htmlFor="script">
-          Script — paste here, or edit what was pulled from the file
+        <label className="mb-2 block text-base font-medium" htmlFor="script">
+          Script
         </label>
         <textarea
           id="script"
@@ -162,20 +151,20 @@ export default function Import({ onCancel, onSaved }: Props) {
           onChange={(e) => setText(e.target.value)}
           placeholder={PLACEHOLDER}
           rows={14}
-          className="w-full resize-y rounded-xl border border-(--color-edge) bg-(--color-panel) px-4 py-3 font-mono text-sm leading-relaxed outline-none focus:border-(--color-dim)"
+          className="field resize-y leading-normal"
         />
 
         {text.trim().length > 0 && (
-          <div className="mt-6 rounded-2xl border border-(--color-edge) bg-(--color-panel) p-4">
+          <div className="mt-6 rounded-3xl bg-(--color-panel) p-5">
             <div className="text-sm font-semibold">
-              {dialogueCount} spoken lines · {parsed.characters.length} parts
+              {dialogueCount} spoken lines, {parsed.characters.length} parts
             </div>
             {parsed.characters.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">
                 {parsed.characters.map((name) => (
                   <span
                     key={name}
-                    className="rounded-full border border-(--color-edge) px-3 py-1 text-xs tracking-wide"
+                    className="rounded-md bg-(--color-raised) px-3 py-1 text-sm"
                   >
                     {name}
                   </span>
@@ -186,7 +175,7 @@ export default function Import({ onCancel, onSaved }: Props) {
               <p className="mt-2 text-sm text-(--color-dim)">
                 No speakers found yet. Make sure each line starts with a name, either{' '}
                 <span className="text-white">NAME:</span> or the name alone on its own line
-                in capitals.
+                in capitals. For a script you say on your own, use the teleprompter.
               </p>
             )}
             <ul className="mt-4 space-y-2">
@@ -210,6 +199,11 @@ export default function Import({ onCancel, onSaved }: Props) {
             </ul>
           </div>
         )}
+      </div>
+      <div className="safe-bottom mx-auto w-full max-w-2xl px-5 pt-3">
+        <button type="button" onClick={save} disabled={!canSave} className="btn btn-main w-full">
+          Save scene
+        </button>
       </div>
     </div>
   )
