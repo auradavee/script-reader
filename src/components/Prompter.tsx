@@ -212,6 +212,9 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   const recStart = useRef(0)
   const posRef = useRef(-1)
   const takesRef = useRef<number[]>([])
+  // what voice follow has heard: words this session, how many of those to forget, and a few kept from the session before
+  const heardRef = useRef({ count: 0, forget: 0, carried: [] as string[] })
+  const handScroll = useRef(0) // timer id while she is scrolling by hand
 
   const voice = settings.follow === 'voice'
   const micForVoice = voice && ONE_MIC // no camera then, so no recording either
@@ -341,7 +344,7 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
     let startedAt = 0
     let retry = 0
     let quiet = 0
-    let carried: string[] = [] // words from the session before, so a restart doesn't lose the thread
+    heardRef.current = { count: 0, forget: 0, carried: [] }
     let latest: string[] = []
     let micOn = false
     let speech = false
@@ -374,10 +377,13 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
       setHears(true)
       window.clearTimeout(quiet)
       quiet = window.setTimeout(() => setHears(false), 1500)
-      const heard: string[] = []
-      for (let i = e.results.length - 1; i >= 0 && heard.length < 12; i--) heard.unshift(...e.results[i][0].transcript.trim().split(/\s+/))
-      latest = heard
-      const at = matchPosition([...carried, ...heard], words, posRef.current)
+      const all: string[] = []
+      for (let i = 0; i < e.results.length; i++) all.push(...e.results[i][0].transcript.split(/\s+/).filter(Boolean))
+      const h = heardRef.current
+      h.count = all.length
+      latest = all.slice(h.forget)
+      if (handScroll.current) return // her finger wins
+      const at = matchPosition([...h.carried, ...latest], words, posRef.current)
       if (at === posRef.current) return
       posRef.current = at
       setPos(at)
@@ -397,7 +403,8 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
     }
     r.onend = () => {
       if (!alive) return
-      if (latest.length) carried = latest.slice(-8)
+      const h = heardRef.current
+      heardRef.current = { count: 0, forget: 0, carried: latest.length ? latest.slice(-8) : h.carried }
       latest = []
       silentEnds = performance.now() - startedAt < 1000 ? silentEnds + 1 : 0
       if (silentEnds >= 5) return giveUp('Listening keeps stopping.')
@@ -414,6 +421,19 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
       r.stop()
     }
   }, [listening, words, update])
+
+  /** Scrolled by hand: the line at the reading mark is the next one, and what was said before no longer counts. */
+  const movedByHand = () => {
+    if (!voice || !mark.current || !scroller.current) return
+    window.clearTimeout(handScroll.current)
+    handScroll.current = window.setTimeout(() => (handScroll.current = 0), 300)
+    const m = mark.current.getBoundingClientRect()
+    const next = [...scroller.current.querySelectorAll('[data-w]')].findIndex((w) => w.getBoundingClientRect().bottom > m.top + m.height / 2)
+    posRef.current = (next < 0 ? words.length : next) - 1
+    setPos(posRef.current)
+    heardRef.current.forget = heardRef.current.count
+    heardRef.current.carried = []
+  }
 
   // recording timer
   useEffect(() => {
@@ -598,6 +618,9 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
           data-tap
           className={`absolute inset-0 overflow-y-auto pl-10 ${camera ? 'pr-14' : 'pr-6'}`}
           style={{ scrollbarWidth: 'none', maskImage: `linear-gradient(to bottom, transparent calc(env(safe-area-inset-top, 0px) + ${running ? 16 : 56}px), #000 calc(env(safe-area-inset-top, 0px) + 80px), #000 80%, transparent)` }}
+          onTouchMove={movedByHand}
+          onWheel={movedByHand}
+          onScroll={() => handScroll.current && movedByHand()}
           onClick={() => flushSync(() => setPlaying(!playing))}
         >
           <div style={{ height: readingLine }} />
