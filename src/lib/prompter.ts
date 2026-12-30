@@ -14,7 +14,7 @@ export interface PrompterScript {
 }
 
 export interface Mark {
-  kind: 'broll' | 'punch' | 'pop' | 'silence' | 'sfx' | 'music'
+  kind: 'broll' | 'punch' | 'pop' | 'silence' | 'sfx' | 'music' | 'move'
   arg: string
 }
 
@@ -90,7 +90,7 @@ export function loadQueue(hash = location.hash): PrompterScript[] {
   }
 }
 
-const MARK_RE = /\[\s*(broll|b-roll|punch|pop|silence|sfx|music)\s*(?::\s*([^\]]+))?\]/gi
+const MARK_RE = /\[\s*(broll|b-roll|punch|pop|silence|sfx|music|move)\s*(?::\s*([^\]]+))?\]/gi
 
 /** Split into beats (blank-line separated, else one line each) of words and marks. */
 export function parseScript(text: string): { beats: Beat[]; words: string[] } {
@@ -133,6 +133,8 @@ export function markLabel(m: Mark): string {
       return `sound: ${m.arg}`
     case 'music':
       return `music: ${m.arg}`
+    case 'move':
+      return `move: ${m.arg}`
   }
 }
 
