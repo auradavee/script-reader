@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   loadPrompterSettings,
   loadQueue,
@@ -26,13 +26,13 @@ export default function Prompter({ onBack }: Props) {
   const [open, setOpen] = useState<number | null>(null)
   const [pasted, setPasted] = useState('')
 
-  const update = (patch: Partial<PrompterSettings>) => {
+  const update = useCallback((patch: Partial<PrompterSettings>) => {
     setSettings((s) => {
       const next = { ...s, ...patch }
       savePrompterSettings(next)
       return next
     })
-  }
+  }, [])
 
   if (open !== null && scripts) {
     return (
@@ -136,7 +136,11 @@ type SpeechRec = {
   stop: () => void
   onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
   onend: (() => void) | null
+  onerror: ((e: { error: string }) => void) | null
 }
+
+/** Phones give the mic to one thing at a time: listening while recording can save a silent take. */
+const ONE_MIC = /iPhone|iPad|Android/.test(navigator.userAgent) || (navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1)
 
 function makeRecognizer(): SpeechRec | null {
   const w = window as unknown as { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec }
@@ -154,6 +158,7 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   const [takes, setTakes] = useState<number[]>([])
   const [saved, setSaved] = useState<{ url: string; name: string; file: File; notes: File; shared: boolean } | null>(null)
   const [camError, setCamError] = useState('')
+  const [voiceNote, setVoiceNote] = useState('')
   const [camInfo, setCamInfo] = useState('')
   const [elapsed, setElapsed] = useState(0)
   const [ev, setEv] = useState(0) // brightness in stops, -1 (half) to +1 (double)
@@ -168,9 +173,11 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   const recorder = useRef<MediaRecorder | null>(null)
   const chunks = useRef<Blob[]>([])
   const recStart = useRef(0)
-  const recog = useRef<SpeechRec | null>(null)
   const posRef = useRef(-1)
   const takesRef = useRef<number[]>([])
+
+  const voice = settings.follow === 'voice'
+  const micForVoice = voice && ONE_MIC // the camera then runs without sound, so it can't record
 
   useWakeLock(true)
 
@@ -220,7 +227,7 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
       ?.getUserMedia({
         video: { facingMode: 'user', width: { ideal: 1080 }, height: { ideal: 1920 }, frameRate: { ideal: 30 } },
         // phone-call voice processing (echo/noise/gain) makes a voiceover sound thin and pumped
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        audio: micForVoice ? false : { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       })
       .then((s) => {
         if (cancelled) return s.getTracks().forEach((t) => t.stop())
@@ -245,7 +252,7 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
       stream.current?.getTracks().forEach((t) => t.stop())
       stream.current = null
     }
-  }, [settings.camera])
+  }, [settings.camera, micForVoice])
 
   // reset when switching scripts
   useEffect(() => {
@@ -274,50 +281,70 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
 
   // voice follow
   useEffect(() => {
-    if (!playing || settings.follow !== 'voice') return
+    if (!playing || !voice) return
+    const giveUp = (why: string) => {
+      setVoiceNote(`${why} Using steady scroll for now.`)
+      update({ follow: 'scroll' })
+    }
     const r = makeRecognizer()
     if (!r) {
-      update({ follow: 'scroll' })
+      giveUp('This browser can’t listen. Use Safari on iPhone or iPad, or Chrome.')
       return
     }
-    recog.current = r
+    setVoiceNote('')
     r.continuous = true
     r.interimResults = true
     r.lang = 'en-US'
     let alive = true
-    r.onresult = (e) => {
-      const heard: string[] = []
-      for (let i = 0; i < e.results.length; i++) heard.push(...e.results[i][0].transcript.split(/\s+/))
-      const at = matchPosition(heard, words, posRef.current + 1)
-      if (at > posRef.current) {
-        posRef.current = at
-        setPos(at)
-        const el = scroller.current?.querySelector<HTMLElement>(`[data-w="${at}"]`)
-        if (el && scroller.current) {
-          scroller.current.scrollTo({ top: el.offsetTop - scroller.current.clientHeight * 0.22, behavior: 'smooth' })
-        }
+    let silentEnds = 0 // sessions in a row that heard nothing and closed at once
+    let startedAt = 0
+    let retry = 0
+    const listen = () => {
+      startedAt = performance.now()
+      try {
+        r.start()
+      } catch {
+        // already listening
       }
+    }
+    const deaf = window.setTimeout(() => setVoiceNote('I can’t hear you yet. Check that nothing else is using the microphone.'), 8000)
+    r.onresult = (e) => {
+      window.clearTimeout(deaf)
+      setVoiceNote('')
+      silentEnds = 0
+      const heard: string[] = []
+      for (let i = e.results.length - 1; i >= 0 && heard.length < 12; i--) heard.unshift(...e.results[i][0].transcript.trim().split(/\s+/))
+      const at = matchPosition(heard, words, posRef.current)
+      if (at === posRef.current) return
+      posRef.current = at
+      setPos(at)
+      const el = scroller.current?.querySelector<HTMLElement>(`[data-w="${at}"]`)
+      if (el && scroller.current) {
+        scroller.current.scrollTo({ top: el.offsetTop - scroller.current.clientHeight * 0.22, behavior: 'smooth' })
+      }
+    }
+    r.onerror = ({ error }) => {
+      if (error === 'not-allowed') giveUp('Cue isn’t allowed to listen. Allow the microphone and speech recognition for this site.')
+      else if (error === 'service-not-allowed') giveUp('Listening is blocked here. Turn on Dictation or Siri, or open Cue in Safari instead of from the Home Screen.')
+      else if (error === 'audio-capture') giveUp('No microphone available.')
+      else if (error === 'network') giveUp('Listening needs the internet.')
+      // no-speech and aborted just mean a pause: onend starts it again
     }
     r.onend = () => {
-      if (alive) {
-        try {
-          r.start()
-        } catch {
-          // already restarting
-        }
-      }
+      if (!alive) return
+      silentEnds = performance.now() - startedAt < 1000 ? silentEnds + 1 : 0
+      if (silentEnds >= 5) return giveUp('Listening keeps stopping.')
+      retry = window.setTimeout(listen, silentEnds * 200)
     }
-    try {
-      r.start()
-    } catch {
-      // started twice
-    }
+    listen()
     return () => {
       alive = false
-      r.onend = null
+      window.clearTimeout(deaf)
+      window.clearTimeout(retry)
+      r.onresult = r.onerror = r.onend = null
       r.stop()
     }
-  }, [playing, settings.follow, words, update])
+  }, [playing, voice, words, update])
 
   // recording timer
   useEffect(() => {
@@ -385,6 +412,13 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
   const start = (withRecording: boolean) => {
     if (!okToDiscard()) return
     setSaved(null)
+    setVoiceNote('')
+    if (voice && posRef.current >= words.length - 5) {
+      // finished last time: bring the first line back so there's something to read
+      posRef.current = -1
+      setPos(-1)
+      scroller.current?.scrollTo({ top: 0 })
+    }
     setCountdown(3)
     let n = 3
     const id = window.setInterval(() => {
@@ -553,6 +587,8 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
 
       {camError && <p className="absolute inset-x-4 top-[60%] rounded-xl bg-black/70 p-3 text-sm">{camError}</p>}
 
+      {voiceNote && <p role="status" className="absolute inset-x-4 top-[52%] rounded-xl bg-black/80 p-3 text-sm">{voiceNote}</p>}
+
       {/* controls */}
       <div className="safe-bottom absolute inset-x-0 bottom-0 space-y-3 bg-gradient-to-t from-black via-black/80 to-transparent px-4 pt-10 pb-4">
         <div className="flex items-center justify-between text-sm">
@@ -571,8 +607,14 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <button type="button" onClick={() => update({ follow: settings.follow === 'voice' ? 'scroll' : 'voice' })} className="rounded-full border border-(--color-edge) px-3 py-1.5">
-            {settings.follow === 'voice' ? 'Follows your voice' : 'Steady scroll'}
+          <button
+            type="button"
+            aria-pressed={voice}
+            disabled={recording}
+            onClick={() => { setVoiceNote(''); update({ follow: voice ? 'scroll' : 'voice' }) }}
+            className={`rounded-full border px-3 py-1.5 disabled:opacity-40 ${voice ? 'border-(--color-mine) bg-(--color-mine) font-semibold text-black' : 'border-(--color-edge)'}`}
+          >
+            {voice ? 'Follow my voice: on' : 'Follow my voice: off'}
           </button>
           {settings.follow === 'scroll' && (
             <span className="flex items-center gap-1">
@@ -601,14 +643,20 @@ function PrompterView({ scripts, index, settings, update, onIndex, onClose }: Vi
           {settings.camera && camInfo && <span className="text-xs text-(--color-dim)">{camInfo}</span>}
         </div>
 
+        {micForVoice && !playing && (
+          <p className="text-sm text-(--color-dim)">
+            Cue uses the microphone to follow you, so film with another device. To record here, turn Follow my voice off.
+          </p>
+        )}
+
         <div className="flex items-center gap-3">
           {!playing && !recording && (
             <>
-              <button type="button" onClick={() => start(true)} disabled={!settings.camera} className="flex-1 rounded-full bg-red-600 py-3 text-lg font-semibold text-white disabled:opacity-40">
+              <button type="button" onClick={() => start(true)} disabled={!settings.camera || micForVoice} className="flex-1 rounded-full bg-red-600 py-3 text-lg font-semibold text-white disabled:opacity-40">
                 ● Record
               </button>
               <button type="button" onClick={() => start(false)} className="rounded-full border border-(--color-edge) px-5 py-3 text-lg">
-                Practice
+                {micForVoice ? 'Start' : 'Practice'}
               </button>
             </>
           )}

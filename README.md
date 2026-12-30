@@ -3,7 +3,8 @@
 An installable web app for running lines. Reads a script aloud in a flat, clear
 voice, stops at your character's lines, and waits for you to say them.
 
-Everything runs on the device. Scripts are stored in the browser's IndexedDB and
+Everything runs on the device, except listening in the teleprompter's
+Follow my voice mode. Scripts are stored in the browser's IndexedDB and
 are never uploaded anywhere.
 
 ## Running it
@@ -37,6 +38,16 @@ The dev server binds to the local network, so the address it prints under
 
 - **Rehearse with me** — reads the other parts, stops at yours, waits for a tap.
 - **Read it all** — reads straight through, every line.
+
+## Teleprompter: follow my voice
+
+Turn on **Follow my voice** and the script moves as the words are said, waits
+through ad-libs, and goes back when a line is started over. Listening uses the
+browser's own speech service, so the audio may go to Apple or Google. On phones
+and tablets it needs the microphone to itself, so Cue can't record at the same
+time: film with another device, or use steady scroll.
+
+Check the matching with `npx tsx scratch/follow-check.ts`.
 
 ## Script formats
 

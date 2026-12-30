@@ -138,32 +138,57 @@ export function markLabel(m: Mark): string {
   }
 }
 
-const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, '')
+/** Comparable pieces of a word: "don’t" → dont, "self-care" → self, care. */
+const pieces = (w: string) => w.toLowerCase().replace(/['’‘]/g, '').match(/[a-z0-9]+/g) ?? []
+
+const TAIL = 7 // how many of the latest heard words are compared
 
 /**
- * Voice follow: given the words heard so far in this utterance, find how far
- * into the script she has got, searching a window ahead of the current spot.
- * Returns the index of the last matched script word, or -1.
+ * Voice follow: where in the script she is, given the words heard so far.
+ * Lines up the last few heard words with the whole script, forgiving a missed,
+ * added or misheard word. The further from `pos` a spot is, the more words must
+ * agree, so a common pair like "a lot" can't throw her down the page, while
+ * starting a line over does bring the script back. Returns the index of the last
+ * word said, or `pos` when nothing fits (ad-libs, noise).
  */
-export function matchPosition(heard: string[], script: string[], from: number, window = 40): number {
-  const tail = heard.slice(-6).map(norm).filter(Boolean)
-  if (!tail.length) return -1
-  let best = -1
-  let bestScore = 0
-  const end = Math.min(script.length, from + window)
-  for (let i = Math.max(0, from - 3); i < end; i++) {
-    // score how many of the last heard words line up ending at i
-    let score = 0
-    for (let k = 0; k < tail.length; k++) {
-      const si = i - (tail.length - 1 - k)
-      if (si >= 0 && norm(script[si]) === tail[k]) score++
+export function matchPosition(heard: string[], script: string[], pos: number): number {
+  const tail = heard.slice(-TAIL).flatMap(pieces).slice(-TAIL)
+  if (!tail.length) return pos
+  const said: string[] = []
+  const at: number[] = [] // which script word each piece came from
+  script.forEach((w, i) => {
+    for (const p of pieces(w)) {
+      said.push(p)
+      at.push(i)
     }
-    if (score > bestScore || (score === bestScore && score > 0 && i < best)) {
-      best = i
-      bestScore = score
+  })
+  let here = -1
+  while (here + 1 < at.length && at[here + 1] <= pos) here++
+
+  let best = pos
+  let bestRank = 0
+  // local alignment: +1 for a word that agrees, -0.5 for one missed, added or misheard
+  let row = new Array<number>(said.length + 1).fill(0)
+  tail.forEach((word, k) => {
+    const next = [0]
+    for (let j = 1; j <= said.length; j++) {
+      const same = said[j - 1] === word
+      next[j] = Math.max(0, row[j - 1] + (same ? 1 : -0.5), row[j] - 0.5, next[j - 1] - 0.5)
+      // the newest word may be half heard, so the one before it can place her too
+      const late = tail.length - 1 - k
+      if (!same || late > 1) continue
+      const score = next[j] - late * 0.5
+      const ahead = j - 1 - here
+      const needed = ahead === 0 || ahead === 1 ? 0.5 : ahead > 0 && ahead <= 6 ? 1.5 : ahead > 0 && ahead <= 20 ? 3 : 4
+      const rank = score - Math.abs(ahead) * 0.01 - (ahead < 0 ? 0.5 : 0)
+      if (score >= needed && rank > bestRank) {
+        best = at[j - 1]
+        bestRank = rank
+      }
     }
-  }
-  return bestScore >= Math.min(2, tail.length) ? best : -1
+    row = next
+  })
+  return best
 }
 
 export function slug(s: string): string {
